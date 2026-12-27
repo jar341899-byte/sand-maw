@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import {cinematicPixelRatio} from './render-budget.js';
 import {createRiderV3} from './rider-v3.js';
+import {installRiderReadability} from './rider-readability.js';
 import {createWormV3} from './worm-v3.js';
 import {createDesertV3} from './desert-v3.js';
 import {CINEMA_SUN,createCinematicLighting,centerSunShadow} from './cinematic-lighting.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {billboardBounds,selectVisibleLabels} from './label-layout.js';
 import {RIDER_SCALE,CAMERA_HEIGHT_OFFSET,cinematicFov,cinematicFollow} from './camera-framing.js';
 import {GROUND_CLEARANCE,stepHeading,stepRoll,stepOrbit,stepZoom,clampOrbit,clampZoom,clampFollowDistance} from './camera-motion.js';
 import {stepBank,footLift,crouch,pitchTarget} from './rider-pose.js';
@@ -60,9 +63,9 @@ function headGeometry(lite=false){
   ].map(([x,y])=>new THREE.Vector2(x,y)),lite?10:20);g.rotateZ(-Math.PI/2);return g;
 }
 
-export function createVisual(canvas) {
+export function createVisual(canvas,{riderBounce=1,adaptiveHigh=false}={}) {
   const renderer=new THREE.WebGLRenderer({canvas,antialias:!MOBILE,alpha:false,powerPreference:'high-performance'});
-  let quality=MOBILE?'medium':'high';
+  let quality=MOBILE?'medium':'high',cinematicScale=1;
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure=GRADE.standard.exposure;
@@ -600,7 +603,7 @@ export function createVisual(canvas) {
   heroCloth.castShadow=true;rider.add(heroCloth,heroMetal);
   function updateRiderTier(){
     const fine=quality==='high'||quality==='medium';
-    if(quality==='high'&&!riderV3){riderV3=createRiderV3();rider.add(riderV3.group);}
+    if(quality==='high'&&!riderV3){riderV3=createRiderV3();installRiderReadability(riderV3.group,riderBounce);rider.add(riderV3.group);}
     for(const m of legacyRiderParts)m.visible=!fine;
     heroCloth.visible=heroMetal.visible=quality==='medium';
     if(riderV3)riderV3.group.visible=quality==='high';
@@ -765,6 +768,7 @@ export function createVisual(canvas) {
       const key=line+'|'+plate.tone;
       if(vis.labelText!==key){vis.labelText=key;const lc=vis.labelCtx;lc.clearRect(0,0,256,64);lc.fillStyle=plate.tone==='danger'?'rgba(66,24,12,.82)':'rgba(34,22,15,.78)';lc.fillRect(12,9,232,46);lc.strokeStyle=plate.tone==='danger'?'rgba(215,110,70,.9)':plate.tone==='edible'?'rgba(245,199,116,.85)':'rgba(228,192,137,.55)';lc.strokeRect(12,9,232,46);lc.font='bold 23px Arial';lc.textAlign='center';lc.textBaseline='middle';lc.fillStyle=plate.tone==='danger'?'#ffb59a':'#fff0d4';lc.fillText(line,128,32);vis.labelTex.needsUpdate=true;}
       vis.label.position.set(hx,headY+r*1.35+.8,hz);vis.label.visible=true;
+      vis.labelDistance=distance;vis.labelDanger=!!danger;
     }
     if(quality!=='high'&&(grace||((danger||edible)&&relativeDistance<30))){
       vis.marker.visible=true;
@@ -952,7 +956,7 @@ export function createVisual(canvas) {
     const h=Math.max(1,Math.floor(canvas.clientHeight||window.innerHeight||480));
     if(w===width&&h===height)return;
     width=w;height=h;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,quality==='ultra'?.5:quality==='low'?.85:quality==='medium'?(MOBILE?1.25:1.35):MOBILE?1.5:1.85)*dprScale);
+    renderer.setPixelRatio(quality==='high'?cinematicPixelRatio(w,h,window.devicePixelRatio,cinematicScale,MOBILE,adaptiveHigh):Math.min(window.devicePixelRatio||1,quality==='ultra'?.5:quality==='low'?.85:MOBILE?1.25:1.35)*dprScale);
     renderer.setSize(w,h,false);camera.aspect=w/h;
     camera.fov=viewMode==='high'?(w/h<.95?61:55):cinematicFov(w/h<.95); camera.updateProjectionMatrix();
     dustMat.uniforms.uPixelHeight.value=h*renderer.getPixelRatio()*.85;
@@ -1016,6 +1020,26 @@ export function createVisual(canvas) {
       else {sun.target.position.set(player.x,0,player.z);sun.position.set(player.x-35,16,player.z+34);sun.target.updateMatrixWorld();}
     }
   }
+  // Resolve tag collisions in screen coordinates using this frame's actual
+  // camera, including cinematic drift roll and portrait/high-view projection.
+  let priorLabels=new Set(),labelLayout={candidates:0,visible:0,suppressed:0,width:0,height:0,labels:[]};
+  const labelViewPosition=new THREE.Vector3();
+  function layoutWormLabels(){
+    const candidates=[];
+    camera.updateMatrixWorld(true);
+    for(const [id,vis] of wormVisuals){
+      if(!vis.label.visible)continue;
+      vis.label.visible=false;
+      labelViewPosition.copy(vis.label.position).applyMatrix4(camera.matrixWorldInverse);
+      const bounds=billboardBounds(labelViewPosition,vis.label.scale.x,vis.label.scale.y,camera.projectionMatrix.elements,width,height,camera.near,camera.far);
+      candidates.push({id,bounds,distance:vis.labelDistance,danger:vis.labelDanger});
+    }
+    const accepted=selectVisibleLabels(candidates,width,height,{previous:priorLabels});
+    priorLabels=new Set(accepted.map(c=>c.id));
+    for(const c of accepted)wormVisuals.get(c.id).label.visible=true;
+    labelLayout={candidates:candidates.length,visible:accepted.length,suppressed:candidates.length-accepted.length,width,height,
+      labels:accepted.map(({id,bounds,distance,danger})=>({id,bounds,distance,danger}))};
+  }
   function getVisualMetrics(){
     // Computed only when the debug/QA snapshot asks, never in the render loop.
     let riderScreen=null;
@@ -1026,11 +1050,12 @@ export function createVisual(canvas) {
       riderScreen={head,feet,height:Math.abs(feet.y-head.y),left:project(.18,.67,-.51),right:project(.18,.67,.51)};
     }
     let trailSamples=0;for(let i=0;i<traceCount;i++)if(traceB[i]>-1000)trailSamples++;
-    return {viewMode,quality,riderScreen,riderDiveDepth,riderVisible:rider.visible,riderY:rider.position.y,riderSurfaceY,cameraGroundClearance:camera.position.y-sandHeight(camera.position.x,camera.position.z),diveWakeSamples,trailSamples,desertV3:desertV3?.metrics?.()??null,cinematicLighting:quality==='high'?cinematicLighting.metrics():null,riderDetail:riderV3?.getRiderMetrics?.()??null,wormDetail:wormsV3.get('player')?.metrics?.()??null,wormCount:wormsV3.size,cameraPose:{position:camera.position.toArray(),fov:camera.fov,heading},tubeCount:[...wormVisuals.values()].filter(v=>v.tube?.mesh.visible).length};
+    return {viewMode,quality,labelLayout,riderScreen,riderDiveDepth,riderVisible:rider.visible,riderY:rider.position.y,riderSurfaceY,cameraGroundClearance:camera.position.y-sandHeight(camera.position.x,camera.position.z),diveWakeSamples,trailSamples,desertV3:desertV3?.metrics?.()??null,cinematicLighting:quality==='high'?cinematicLighting.metrics():null,riderDetail:riderV3?.getRiderMetrics?.()??null,wormDetail:wormsV3.get('player')?.metrics?.()??null,wormCount:wormsV3.size,cameraPose:{position:camera.position.toArray(),fov:camera.fov,heading},tubeCount:[...wormVisuals.values()].filter(v=>v.tube?.mesh.visible).length};
   }
   function setViewMode(mode){const next=mode==='high'?'high':'cinematic';if(next===viewMode)return viewMode;viewMode=next;cameraReady=false;camera.position.set(0,0,0);camLook.set(0,0,0);width=height=0;resize();return viewMode;}
   function setQuality(q){
     const next=q==='ultra'?'ultra':q==='low'?'low':q==='high'?'high':'medium';if(next===quality)return;
+    cinematicScale=1;
     const swapUltra=((quality==='ultra'||quality==='low')?quality:'fine')!==((next==='ultra'||next==='low')?next:'fine');quality=next;terrainWorld=0;updateRiderTier();
     if(swapUltra)clearWormVisuals();
     if(quality!=='high'){clearV3Worms();clearV3Desert();}
@@ -1039,6 +1064,10 @@ export function createVisual(canvas) {
     sky.visible=quality!=='ultra';foodMesh.material=quality==='ultra'?foodMatUltra:foodMat;
     dustMat.uniforms.uMaxPoint.value=signaturePlan(quality).dust.pointSize;
     width=0;height=0;resize();
+  }
+  function setCinematicScale(scale){
+    if(!adaptiveHigh||quality!=='high'||scale===cinematicScale)return;
+    cinematicScale=clamp(scale,.42,1);width=height=0;resize();
   }
   function render(state,dt=1/60,drawFrame=true){
     if(!state)return;
@@ -1060,7 +1089,8 @@ export function createVisual(canvas) {
       if(quality==='high' && a.head.visible){
         let fine=wormsV3.get(id);
         if(!fine){fine=createWormV3(w,{quality,own:w.id===player?.id});wormsV3.set(id,fine);scene.add(fine.group);}
-        fine.group.visible=true;fine.update(w,sandHeight,dt);
+        fine.group.visible=true;fine.update(w,sandHeight,dt,adaptiveHigh&&player?Math.hypot(w.x-player.x,w.z-player.z):0);
+        if(a.own&&rider.visible&&riderV3)riderV3.anchorToWorm(fine.mesh);
         if(fine.mesh?.material)a.shell.material=fine.mesh.material;a.shell.geometry=headGeoV3;
         if(a.tube)a.tube.mesh.visible=false;a.segs.visible=false;
       }else if(wormsV3.has(id))wormsV3.get(id).group.visible=false;
@@ -1078,6 +1108,7 @@ export function createVisual(canvas) {
     updateTraces(state,elapsed);
     if(quality!=='high')updateDust(state,dt);
     updateCamera(player,dt,state.events);
+    layoutWormLabels();
     if(quality==='high'){
       if(!desertV3){desertV3=createDesertV3({scene,worldSize:state.worldSize||192,terrainHeight:sandHeight});if(!desertV3.group.parent)scene.add(desertV3.group);}
       terrain.visible=false;traceMesh.visible=false;dust.visible=false;
@@ -1091,7 +1122,7 @@ export function createVisual(canvas) {
   }
   function clearWormVisuals(){
     for(const [id,a] of wormVisuals){scene.remove(a.head,a.segs,a.track,a.marker,a.label);a.labelMat.dispose();a.labelTex.dispose();if(a.tube){scene.remove(a.tube.mesh);a.tube.g.dispose();a.tube.material.dispose();}a.segs.dispose();a.teeth.dispose();a.mat.dispose();a.rimMat.dispose();a.trackG.dispose();a.trackM.dispose();a.markerMat.dispose();if(a.mouthMat&&a.mouthMat!==darkMouthUltra)a.mouthMat.dispose();}
-    wormVisuals.clear();
+    wormVisuals.clear();priorLabels.clear();
   }
   function reset(){
     rider.visible=false;riderBank=0;riderPitch=0;lastRiderTime=null;riderDiveDepth=0;riderSurfaceY=0;riderLocated=false;clearV3Worms();clearV3Desert();clearTraces();cameraReady=false;heading=0;cameraRange=1;camera.position.set(0,0,0);camLook.set(0,0,0);camAnchor.set(0,0,0);shake=0;elapsed=0;lastEventsRef=null;lastShakeEvents=null;
@@ -1124,5 +1155,5 @@ export function createVisual(canvas) {
     dprScale=scale;width=0;height=0;resize();return dprScale;
   }
   resize();
-  return {resize,render,dispose,reset,setViewMode,getVisualMetrics,getViewMode:()=>viewMode,getCamera:()=>camera,cameraHeading:()=>heading,adjustCamera,setQuality,setPixelRatioScale,renderer,scene};
+  return {resize,render,dispose,reset,setViewMode,getVisualMetrics,getViewMode:()=>viewMode,getCamera:()=>camera,cameraHeading:()=>heading,adjustCamera,setQuality,setPixelRatioScale,setCinematicScale,renderer,scene};
 }

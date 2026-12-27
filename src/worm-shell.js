@@ -14,7 +14,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // Dry chitin: near-full roughness, no metalness on any tier. The cinematic
 // worm already sat at .97; segments/rim/tube now match that family.
 export const SHELL_MATERIAL = {
-  cinematic: { roughness: 0.97, metalness: 0 },
+  cinematic: { roughness: 1, metalness: 0 },
   tube: { roughness: 0.95, metalness: 0, bumpScale: 0.22 },
   segment: { roughness: 0.94, metalness: 0 },
   rim: { roughness: 0.9, metalness: 0 },

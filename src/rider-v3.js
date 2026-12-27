@@ -7,6 +7,28 @@ import {armPose} from './rider-pose.js';
 const TAU=Math.PI*2, Y=new THREE.Vector3(0,1,0);
 const V=(x,y,z)=>new THREE.Vector3(x,y,z);
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),mix=(a,b,t)=>a+(b-a)*t;
+// Sample the actual triangulated living worm skin rather than its centerline.
+// Its mesh positions are emitted in world coordinates; the mesh and parent are
+// identity transforms. The topmost hit is the downward contact with the shell.
+// No raycaster allocations or stale bounds while the dynamic geometry animates.
+export function wormSurfaceAt(geometry,x,z,near=null){
+  const p=geometry?.attributes?.position?.array,idx=geometry?.index?.array;
+  if(!p||!idx)return null;
+  let top=-Infinity;
+  const start=geometry.drawRange.start||0,end=Math.min(idx.length,start+geometry.drawRange.count);
+  for(let j=0;j<(near?near.length:Math.floor((end-start)/3));j++){
+    const i=near?near[j]:start+j*3;
+    const a=idx[i]*3,b=idx[i+1]*3,c=idx[i+2]*3;
+    const ax=p[a],az=p[a+2],bx=p[b],bz=p[b+2],cx=p[c],cz=p[c+2];
+    if(x<Math.min(ax,bx,cx)-1e-6||x>Math.max(ax,bx,cx)+1e-6||z<Math.min(az,bz,cz)-1e-6||z>Math.max(az,bz,cz)+1e-6)continue;
+    const den=(bz-cz)*(ax-cx)+(cx-bx)*(az-cz);
+    if(Math.abs(den)<1e-8)continue;
+    const u=((bz-cz)*(x-cx)+(cx-bx)*(z-cz))/den,v=((cz-az)*(x-cx)+(ax-cx)*(z-cz))/den,w=1-u-v;
+    if(u>=-1e-5&&v>=-1e-5&&w>=-1e-5)top=Math.max(top,u*p[a+1]+v*p[b+1]+w*p[c+1]);
+  }
+  return Number.isFinite(top)?top:null;
+}
+
 function seeded(seed){return ()=>{seed=(1664525*seed+1013904223)>>>0;return seed/4294967296;};}
 function sampleProfile(a,t){const k=t*(a.length-1),i=Math.min(a.length-2,Math.floor(k)),f=k-i;return [mix(a[i][0],a[i+1][0],f),mix(a[i][1],a[i+1][1],f)];}
 function texturePack(kind,N=512){
@@ -89,8 +111,8 @@ function panel(side,back=true){
     const t=r/rows,u=j/cols,spread=.205+.145*t-.035*Math.sin(t*Math.PI),z=side*(.015+u*spread+.020*t*t*Math.sin(u*5+side));
     const fold=(.008+.038*t)*Math.sin(u*TAU*2.1+t*4.0+side*.9)+(.005+.015*t)*Math.sin(u*TAU*4.2-t*5.5+side);
     const wind=back?(.012+.020*t)*Math.sin(t*6+u*3+side*.9):0;
-    const x=-.097-.105*t-.16*t*t+fold*(.42+.58*t)+wind+.062*t*t*Math.cos(u*2.4+side)-.015*Math.sin(t*6.8+u*3.2);
-    const y=.882-(side<0?.56:.451)*t+(Math.sin(u*8+side*.8)*.045+.020*Math.sin(u*16+side))*t*t*t-.035*t*Math.sin(u*Math.PI);
+    const x=-.097-.09*t-.20*t*t+fold*(.42+.58*t)+wind+.077*t*t*Math.cos(u*2.4+side)-.018*Math.sin(t*6.8+u*3.2);
+    const y=.882-(side<0?.62:.53)*t+(Math.sin(u*8+side*.8)*.045+.020*Math.sin(u*16+side))*t*t*t-.035*t*Math.sin(u*Math.PI);
     P.push(x,y,z);UV.push(u,t);
   }
   for(let y=0;y<rows;y++)for(let j=0;j<cols;j++){const a=y*(cols+1)+j;I.push(a,a+1,a+cols+1,a+1,a+cols+2,a+cols+1);}
@@ -100,8 +122,8 @@ function panel(side,back=true){
 export function createRiderV3(){
   const group=new THREE.Group();group.name='Original desert rider v3';
   const texturesA=texturePack('cloth'),texturesB=texturePack('leather',384);
-  const cloth=new THREE.MeshStandardMaterial({name:'Weathered woven cloth',color:0xffffff,vertexColors:true,...texturesA,normalScale:new THREE.Vector2(.72,.72),roughness:.91,metalness:0,side:THREE.DoubleSide});
-  const leather=new THREE.MeshStandardMaterial({name:'Dusty worn leather',color:0xffffff,vertexColors:true,...texturesB,normalScale:new THREE.Vector2(.47,.47),roughness:.78,metalness:0,side:THREE.DoubleSide});
+  const cloth=new THREE.MeshStandardMaterial({name:'Weathered woven cloth',color:0xffffff,vertexColors:true,...texturesA,normalScale:new THREE.Vector2(.72,.72),roughness:.94,metalness:0,side:THREE.DoubleSide,emissive:0x817261,emissiveIntensity:.070});
+  const leather=new THREE.MeshStandardMaterial({name:'Dusty worn leather',color:0xffffff,vertexColors:true,...texturesB,normalScale:new THREE.Vector2(.47,.47),roughness:.83,metalness:0,side:THREE.DoubleSide,emissive:0x675844,emissiveIntensity:.035});
   const metal=new THREE.MeshStandardMaterial({name:'Brushed dull tool iron',color:0xffffff,vertexColors:true,roughness:.59,metalness:.77});
   const dark=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.86,metalness:0});
   const materials={cloth,leather,metal,dark}, geometries=[],builders=new Map();
@@ -125,10 +147,10 @@ export function createRiderV3(){
       shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#ifdef USE_MAP
         vec4 sampledDiffuseColor=texture2D(map,vMapUv);
         float linen=dot(sampledDiffuseColor.rgb,vec3(.2126,.7152,.0722));
-        sampledDiffuseColor.rgb=vec3(clamp(.17+linen*1.25,.27,.97));
+        sampledDiffuseColor.rgb=vec3(clamp(.26+linen*1.15,.36,.98));
         diffuseColor*=sampledDiffuseColor;
       #endif`);
-    };cloth.customProgramCacheKey=()=> 'rider-v3-cc0-neutral-linen-v1';
+    };cloth.customProgramCacheKey=()=> 'rider-v7-cc0-dusty-linen-v2';
     official(new URL('./assets/pbr/cloth-diffuse.jpg',import.meta.url),THREE.SRGBColorSpace,[1.7,2.1],cloth,'map');
     official(new URL('./assets/pbr/cloth-normal.jpg',import.meta.url),THREE.NoColorSpace,[1.7,2.1],cloth,'normalMap');
     official(new URL('./assets/pbr/cloth-rough.jpg',import.meta.url),THREE.NoColorSpace,[1.7,2.1],cloth,'roughnessMap');
@@ -138,7 +160,7 @@ export function createRiderV3(){
   function newPart(name,position=[0,0,0],parent=group){
     const g=new THREE.Group();g.name=name;g.position.set(...position);parent.add(g);builders.set(g,new Map());return g;
   }
-  const fixed=newPart('body & boots'),upper=newPart('coat tails',[0,.57,0]),arms=[],tails=[];
+  const fixed=newPart('body & boots'),upper=newPart('coat tails',[0,.57,0]),arms=[],legs=[],tails=[];
   function collect(target,g,material,color,position=[0,0,0],scale=[1,1,1],quaternion=null,worldY=0){
     if(g.index){const ng=g.toNonIndexed();g.dispose();g=ng;}
     if(!g.attributes.normal)g.computeVertexNormals();
@@ -183,9 +205,9 @@ export function createRiderV3(){
     tube(target,left,.0018,'cloth',0x807260,40,5);tube(target,right,.0018,'cloth',0x746858,40,5);
   }
   // Broad shoulders, defined shoulder blades, waist gathering and natural garment volume.
-  collect(fixed,torsoLoft(),'cloth',0x746d5e);
+  collect(fixed,torsoLoft(),'cloth',0x968c79);
   sphere(fixed,[-.01,.49,0],[.143,.125,.182],'cloth',0x645d50);
-  collect(fixed,hoodGeo(),'cloth',0x797163);
+  collect(fixed,hoodGeo(),'cloth',0x9c917e);
   // A second loosely wrapped cloth flap around the rear hood, thin and asymmetric.
   const hp=[],hu=[],hi=[],hn=36,hm=13;
   for(let i=0;i<=hn;i++)for(let j=0;j<=hm;j++){
@@ -194,7 +216,7 @@ export function createRiderV3(){
     hu.push(i/hn,t);
   }
   for(let i=0;i<hn;i++)for(let j=0;j<hm;j++){const a=i*(hm+1)+j,b=a+1,c=a+hm+1,d=c+1;hi.push(a,c,b,b,c,d);}
-  const wrapG=new THREE.BufferGeometry();wrapG.setAttribute('position',new THREE.Float32BufferAttribute(hp,3));wrapG.setAttribute('uv',new THREE.Float32BufferAttribute(hu,2));wrapG.setIndex(hi);wrapG.computeVertexNormals();collect(fixed,wrapG,'cloth',0x736a5b);
+  const wrapG=new THREE.BufferGeometry();wrapG.setAttribute('position',new THREE.Float32BufferAttribute(hp,3));wrapG.setAttribute('uv',new THREE.Float32BufferAttribute(hu,2));wrapG.setIndex(hi);wrapG.computeVertexNormals();collect(fixed,wrapG,'cloth',0x8e8270);
   sphere(fixed,[.175,1.045,0],[.064,.103,.105],'dark',0x3c3a33); // shaded face, only front visible
   for(let i=0;i<4;i++)ring(fixed,[.044,.932-i*.023,0],.108+i*.012,.016,'cloth',i%2?0x807666:0x615b50,[.82,1,1.05]);
   tube(fixed,[[.043,1.206,0],[-.024,1.174,0],[-.035,1.097,0],[-.029,1.012,0],[.006,.936,0]],.006,'cloth',0x4e493f);
@@ -213,33 +235,37 @@ export function createRiderV3(){
     rounded(fixed,[-.171,.556,side*.19],[.028,.048,.094],.01,'cloth',0x6d614e);
     tube(fixed,[[-.195,.549,side*.243],[-.209,.517,side*.244],[-.198,.476,side*.239]],.004,'cloth',0x8e8068);
     // Natural bent leg profile from hip through knee and calf to ankle, continuously lofted.
+    const leg=newPart('Anchored leg '+side,[0,0,0],fixed);
+    const hip=V(-.025,.517,side*.133),sole=V(-.12,.002,side*.407);
+    const boot=newPart('Boot articulation '+side,[0,0,0],leg);
+    legs.push({leg,boot,side,hip,sole,rest:sole.clone().sub(hip)});
     const legPts=[[-.025,.517,side*.133],[.061,.415,side*.237],[.189,.252,side*.351],[.067,.159,side*.379],[-.199,.084,side*.407]];
-    collect(fixed,sweep(legPts,[[.091,.089],[.099,.092],[.083,.078],[.071,.074],[.052,.055]],{segments:58,sides:30,fold:.095,frequency:7.3,phase:side*.9}),'cloth',0x70695b);
-    sphere(fixed,[.195,.252,side*.354],[.069,.059,.071],'leather',0x5e574a);
-    tube(fixed,[[.183,.276,side*.30],[.218,.252,side*.355],[.178,.218,side*.405]],.006,'cloth',0x8b806b);
+    collect(leg,sweep(legPts,[[.091,.089],[.099,.092],[.083,.078],[.071,.074],[.052,.055]],{segments:58,sides:30,fold:.095,frequency:7.3,phase:side*.9}),'cloth',0x847b6b);
+    sphere(leg,[.195,.252,side*.354],[.069,.059,.071],'leather',0x5e574a);
+    tube(leg,[[.183,.276,side*.30],[.218,.252,side*.355],[.178,.218,side*.405]],.006,'cloth',0x8b806b);
     // Rear boots: rounded heel, shaped toe, raised sole, wrapped ankle and seams.
     const bootPath=[[-.286,.074,side*.406],[-.194,.073,side*.406],[-.069,.049,side*.41],[.035,.045,side*.413]];
-    collect(fixed,sweep(bootPath,[[.043,.052],[.064,.068],[.046,.070],[.019,.042]],{segments:35,sides:28,fold:.015,frequency:4,taperEnds:true}),'leather',0x51483a);
+    collect(boot,sweep(bootPath,[[.043,.052],[.064,.068],[.046,.070],[.019,.042]],{segments:35,sides:28,fold:.015,frequency:4,taperEnds:true}),'leather',0x51483a);
     // Shaped dark outsole follows the actual heel/toe contour, not a floating platform.
     const outsoleShape=new THREE.Shape();
     outsoleShape.moveTo(-.248,-.029);outsoleShape.quadraticCurveTo(-.278,0,-.248,.032);
     outsoleShape.bezierCurveTo(-.197,.055,-.098,.061,-.032,.053);outsoleShape.quadraticCurveTo(.042,.046,.041,0);
     outsoleShape.quadraticCurveTo(.040,-.046,-.032,-.053);outsoleShape.bezierCurveTo(-.098,-.057,-.197,-.052,-.248,-.029);
     const soleG=new THREE.ExtrudeGeometry(outsoleShape,{depth:.012,bevelEnabled:true,bevelThickness:.003,bevelSize:.004,bevelSegments:2,curveSegments:20});
-    soleG.rotateX(-Math.PI/2);collect(fixed,soleG,'dark',0x373329,[0,.002,side*.407]);
+    soleG.rotateX(-Math.PI/2);collect(boot,soleG,'dark',0x373329,[0,.002,side*.407]);
     for(let j=0;j<3;j++){
-      const x=-.176+j*.053;rod(fixed,[x,.084,side*.369],[x+.019,.083,side*.448],.004,'cloth',0x978770);
+      const x=-.176+j*.053;rod(boot,[x,.084,side*.369],[x+.019,.083,side*.448],.004,'cloth',0x978770);
     }
-    ring(fixed,[-.215,.092,side*.407],.053,.012,'leather',0x5f5343,[1.12,1,1]);
+    ring(boot,[-.215,.092,side*.407],.053,.012,'leather',0x5f5343,[1.12,1,1]);
     // A coat tail is a continuous cloth surface, hanging over the hip without floating.
-    const g=panel(side);g.translate(0,-.57,0);const flap=newPart('Free coat tail '+side,[0,0,0],upper);tails.push({flap,side});collect(flap,g,'cloth',side<0?0x807767:0x71695a);
+    const g=panel(side);g.translate(0,-.57,0);const flap=newPart('Free coat tail '+side,[0,0,0],upper);tails.push({flap,side});collect(flap,g,'cloth',side<0?0x968a76:0x887c6a);
     tube(fixed,[[-.14,.575,side*.18],[-.23,.48,side*.225],[-.30,.415,side*.237]],.005,'cloth',0x514b40);
   }
   for(const side of [-1,1]){
-    const shoulder=[.035,.843,side*.193],arm=newPart('Articulated hook arm '+side,shoulder);arms.push({arm,side});
+    const shoulder=[.035,.843,side*.193],arm=newPart('Articulated hook arm '+side,shoulder);const armData={arm,side,tool:null,contact:null};arms.push(armData);
     const local=p=>[p[0]-shoulder[0],p[1]-shoulder[1],p[2]-shoulder[2]];
     const armPts=[[.035,.843,side*.193],[.066,.797,side*.305],[.155,.684,side*.47],[.297,.742,side*.565],[.462,.799,side*.647]].map(local);
-    collect(arm,sweep(armPts,[[.071,.068],[.064,.062],[.057,.055],[.051,.047],[.033,.036]],{segments:56,sides:28,fold:.10,frequency:7.2,phase:side}), 'cloth',0x777061);
+    collect(arm,sweep(armPts,[[.071,.068],[.064,.062],[.057,.055],[.051,.047],[.033,.036]],{segments:56,sides:28,fold:.10,frequency:7.2,phase:side}), 'cloth',0x908675);
     const elbow=local([.153,.686,side*.47]);sphere(arm,elbow,[.059,.047,.053],'leather',0x5e5648);
     const wrist=local([.455,.798,side*.643]);sphere(arm,wrist,[.049,.038,.039],'leather',0x524a3d);
     const hand=local([.493,.811,side*.661]);sphere(arm,hand,[.059,.042,.041],'leather',0x493f34);
@@ -250,13 +276,25 @@ export function createRiderV3(){
       tube(arm,pts,.010,'leather',0x4d4439,18,10);
     }
     tube(arm,[[.47,.829,side*.645],[.490,.850,side*.655],[.51,.826,side*.677]].map(local),.014,'leather',0x514637,18,12);
-    // Straight iron shaft under gloved hand with a padded grip, subtle end-ring and curved hook.
-    const rodA=local([.452,.80,side*.642]),rodB=local([1.34,.235,side*1.18]);
-    rod(arm,rodA,rodB,.017,'metal',0x625c50);
-    rod(arm,local([.426,.816,side*.629]),local([.608,.701,side*.734]),.025,'leather',0x3f392f);
-    const hook=[[1.34,.235,side*1.18],[1.47,.160,side*1.25],[1.51,.061,side*1.30],[1.465,.008,side*1.34],[1.36,.035,side*1.35]].map(local);
-    tube(arm,hook,.019,'metal',0x696052,36,16);
-    const end=local([1.36,.035,side*1.35]);sphere(arm,end,[.016,.017,.016],'metal',0x817566);
+    // The shaft is articulated at its real grip, not at a floating hook tip.
+    // The mesh is built in tool coordinates: +Y points toward its seated end.
+    // Hand and grip share a fixed local origin; axial reach is adjusted slightly
+    // by the slide handle without moving the two grip cross sections.
+    const grip=local([.493,.811,side*.661]);
+    const tool=newPart('Skin anchored riding hook '+side,grip,arm);
+    armData.tool=tool;
+    const restDir=V(.42,-.86,side*.42).normalize();
+    armData.restDir=restDir.clone();
+    tool.quaternion.setFromUnitVectors(Y,restDir);
+    rod(tool,[0,-.05,0],[0,.78,0],.018,'metal',0x756d60);
+    const gripMat=newPart('Fixed padded grip '+side,[0,0,0],tool);
+    armData.gripMat=gripMat;
+    rod(gripMat,[0,-.10,0],[0,.14,0],.028,'leather',0x574b3d);
+    // The blunt end curves inward to a rounded anchor, remaining visibly
+    // hooked on the moving skin instead of hanging in air.
+    tube(tool,[[0,.78,0],[.051,.84,0],[.067,.94,0],[.041,1.012,0],[0,1,0]],.019,'metal',0x817768,36,16);
+    sphere(tool,[0,1,0],[.016,.017,.016],'metal',0x978571);
+
   }
   // Merge each articulated body region by material; expensive mesh detail remains only
   // in the film tier, but material batching avoids hundreds of component draw calls.
@@ -268,6 +306,17 @@ export function createRiderV3(){
       g.computeBoundingBox();g.computeBoundingSphere();geometries.push(g);
       const mesh=new THREE.Mesh(g,materials[mat]);mesh.name=part.name+' '+mat;mesh.castShadow=true;mesh.receiveShadow=true;part.add(mesh);
     }
+  }
+  for(const {leg,boot,hip,sole,rest} of legs){
+    for(const part of leg.children)if(part.isMesh){
+      part.geometry.translate(-hip.x,-hip.y,-hip.z);
+      part.geometry.computeBoundingBox();part.geometry.computeBoundingSphere();
+    }
+    leg.position.copy(hip);
+    for(const part of boot.children)if(part.isMesh){
+      part.geometry.translate(-sole.x,-sole.y,-sole.z);part.geometry.computeBoundingBox();part.geometry.computeBoundingSphere();
+    }
+    boot.position.copy(rest);
   }
   function update({bank=0,time=0,drifting=false,airborne=false,boosting=false,diving=false}={}){
     // Shoulder pivot and hook movement follow balance: far arm stretches, inside arm
@@ -286,6 +335,107 @@ export function createRiderV3(){
       flap.rotation.y=side*(.022+.031*Math.sin(time*8.1+side*1.7));
     }
   }
+  // Called after the current player skin has been rebuilt. Bank/steer can tilt
+  // the foot platform; a separately articulated grip-to-skin hook tracks the
+  // true triangle surface. Fixed-order candidates keep contact steady rather
+  // than flickering between distant neighbouring ridges.
+  const probes=[.91,.79,.66,.55,.43,1.04,1.17],forward=[.84,.62,.43,.18,-.08];
+  const probe=new THREE.Vector3(),worldTip=new THREE.Vector3(),armTip=new THREE.Vector3(),rootPos=new THREE.Vector3();
+  const gridR=1.70,gridN=16,gridStep=2*gridR/gridN,grid=Array.from({length:gridN*gridN},()=>[]);
+  function anchorToWorm(mesh){
+    const geometry=mesh?.geometry;
+    group.updateWorldMatrix(true,true);
+    group.getWorldPosition(rootPos);for(const cell of grid)cell.length=0;
+    const left=rootPos.x-gridR,front=rootPos.z-gridR;
+    const sample=(x,z)=>{const ix=Math.floor((x-left)/gridStep),iz=Math.floor((z-front)/gridStep);return ix<0||iz<0||ix>=gridN||iz>=gridN?null:wormSurfaceAt(geometry,x,z,grid[ix+iz*gridN]);};
+    const p=geometry?.attributes?.position?.array,idx=geometry?.index?.array;
+    if(p&&idx){
+      const start=geometry.drawRange.start||0,end=Math.min(idx.length,start+geometry.drawRange.count);
+      for(let i=start;i+2<end;i+=3){
+        const a=idx[i]*3,b=idx[i+1]*3,c=idx[i+2]*3;
+        const x0=Math.min(p[a],p[b],p[c])-1e-6,x1=Math.max(p[a],p[b],p[c])+1e-6;
+        const z0=Math.min(p[a+2],p[b+2],p[c+2])-1e-6,z1=Math.max(p[a+2],p[b+2],p[c+2])+1e-6;
+        if(x1<left||x0>left+2*gridR||z1<front||z0>front+2*gridR)continue;
+        const ix0=Math.max(0,Math.floor((x0-left)/gridStep)),ix1=Math.min(gridN-1,Math.floor((x1-left)/gridStep));
+        const iz0=Math.max(0,Math.floor((z0-front)/gridStep)),iz1=Math.min(gridN-1,Math.floor((z1-front)/gridStep));
+        for(let iz=iz0;iz<=iz1;iz++)for(let ix=ix0;ix<=ix1;ix++)grid[ix+iz*gridN].push(i);
+      }
+    }
+    for(const {arm,side,tool,gripMat,restDir} of arms){
+      let best=null,bestScore=Infinity;
+      // These are local x/z positions on the exposed broad shoulder. The
+      // first feasible point wins; inner fallbacks handle small or turning worms.
+      search:for(const x of forward)for(const z of probes){
+        probe.set(x,0,side*z);group.localToWorld(probe);
+        const surface=sample(probe.x,probe.z);
+        if(surface===null)continue;
+        worldTip.set(probe.x,surface+.010,probe.z);
+        armTip.copy(worldTip);arm.worldToLocal(armTip);armTip.sub(tool.position);
+        const length=armTip.length();
+        if(length<.51||length>1.48)continue;
+        const score=Math.abs(length-1.02)+.16*Math.abs(x-.84)+.13*Math.abs(z-.91);
+        if(score<bestScore){bestScore=score;best={length,direction:armTip.clone().normalize(),surface,target:worldTip.clone()};}
+        if(length>=.82&&length<=1.22)break search;
+      }
+      const d=best?.direction||restDir,length=best?.length||1;
+      tool.quaternion.setFromUnitVectors(Y,d);
+      tool.scale.set(1,length,1);gripMat.scale.y=1/length;
+      tool.userData.contact=best?{surface:best.surface,reach:length,target:best.target.toArray()}:null;
+    }
+    // Each boot remains part of its bent anatomical leg, pivoted at the hip.
+    // A constrained adjustment compensates rider bank and the actual uneven
+    // skin, while small variation in bend length avoids unnatural clean breaks.
+    for(const {leg,boot,side,hip,rest} of legs){
+      let best=null,bestScore=Infinity;
+      const nominal=rest.length();
+      footSearch:for(const x of [-.12,-.02,-.22])for(const z of [.407,.47,.34,.54,.28,.60,.20,.67,.15,.75]){
+        probe.set(x,0,side*z);group.localToWorld(probe);
+        const surface=sample(probe.x,probe.z);
+        if(surface===null)continue;
+        worldTip.set(probe.x,surface+.025,probe.z);
+        const target=group.worldToLocal(worldTip.clone()).sub(hip),length=target.length();
+        if(length<nominal*.65||length>nominal*1.32)continue;
+        const rotation=new THREE.Quaternion().setFromUnitVectors(rest.clone().normalize(),target.clone().normalize());
+        const angle=rotation.angleTo(new THREE.Quaternion());
+        if(angle>1.05)continue;
+        const score=angle*.45+Math.abs(length-nominal)+.2*Math.abs(z-.407)+.2*Math.abs(x+.12);
+        if(score<bestScore){bestScore=score;best={rotation,scale:length/nominal,surface,target:worldTip.clone()};}
+        if(angle<.33&&length>nominal*.88&&length<nominal*1.12)break footSearch;
+      }
+      leg.quaternion.copy(best?.rotation||new THREE.Quaternion());leg.scale.setScalar(best?.scale||1);
+      // Calf bend adjusts the endpoint but never shrinks the boot. Orient the
+      // outsole toward the averaged patch normal instead of following the
+      // accumulated shoulder bank or the shortest leg rotation.
+      boot.scale.setScalar(1/(best?.scale||1));
+      boot.quaternion.identity();
+      if(best){
+        const {x,z}=best.target,D=.085;
+        const sx0=sample(x-D,z),sx1=sample(x+D,z);
+        const sz0=sample(x,z-D),sz1=sample(x,z+D);
+        const normal=V(sx0===null||sx1===null?0:(sx0-sx1)/(2*D),1,sz0===null||sz1===null?0:(sz0-sz1)/(2*D)).normalize();
+        const localUp=group.worldToLocal(normal.add(rootPos)).normalize();
+        const orient=new THREE.Quaternion().setFromUnitVectors(Y,localUp);
+        const angle=orient.angleTo(new THREE.Quaternion());
+        if(angle>1.05)orient.slerp(new THREE.Quaternion(),1-1.05/angle);
+        boot.quaternion.copy(leg.quaternion).invert().multiply(orient);
+      }
+      leg.userData.contact=best?{surface:best.surface,target:best.target.toArray(),scale:best.scale}:null;
+    }
+    group.updateWorldMatrix(true,true);
+  }
+  function getContactMetrics(){
+    return arms.map(({side,tool})=>{
+      const contact=tool.userData.contact;if(!contact)return {side,anchored:false};
+      const tip=tool.localToWorld(V(0,1,0)),grip=tool.localToWorld(V(0,0,0));
+      return {side,anchored:true,reach:contact.reach,tip:tip.toArray(),grip:grip.toArray(),surface:contact.surface,error:tip.distanceTo(V(...contact.target))};
+    });
+  }
+  function getFootMetrics(){
+    return legs.map(({side,leg,rest})=>{
+      const contact=leg.userData.contact,point=leg.localToWorld(rest.clone());
+      return contact?{side,anchored:true,sole:point.toArray(),surface:contact.surface,error:point.distanceTo(V(...contact.target)),scale:contact.scale}:{side,anchored:false,sole:point.toArray()};
+    });
+  }
   function dispose(){
     disposed=true;for(const t of officialTextures)t.dispose();
     for(const g of geometries)g.dispose();
@@ -295,7 +445,7 @@ export function createRiderV3(){
   }
   function getRiderMetrics(){
     let triangles=0,meshes=0;group.traverse(o=>{if(o.isMesh){meshes++;triangles+=(o.geometry.index?o.geometry.index.count:o.geometry.attributes.position.count)/3;}});
-    const box=new THREE.Box3().setFromObject(group);return {triangles,meshes,assetMapsLoaded,min:box.min.toArray(),max:box.max.toArray()};
+    const box=new THREE.Box3().setFromObject(group);return {triangles,meshes,assetMapsLoaded,min:box.min.toArray(),max:box.max.toArray(),hookContacts:getContactMetrics(),footContacts:getFootMetrics()};
   }
-  return {group,update,dispose,getRiderMetrics};
+  return {group,update,anchorToWorm,dispose,getRiderMetrics};
 }
