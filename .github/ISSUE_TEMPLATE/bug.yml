@@ -1,0 +1,67 @@
+name: "🐛 游戏 Bug / Bug report"
+description: "反馈潜沙、吞噬、控制、镜头、界面等可复现异常。"
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢你的试玩！请尽量描述一件可以复现的问题。
+        此 Issue 公开可见，请不要提供邮箱、手机号、账号凭据、设备序列号等个人信息。截图请先裁掉私人内容。
+  - type: dropdown
+    id: area
+    attributes:
+      label: "问题属于哪个部分？ / Area"
+      options:
+        - "潜沙、浮出与能量"
+        - "冲刺、漂移、腾空和落地"
+        - "吞噬、碰撞或成长"
+        - "键盘、鼠标或触屏控制"
+        - "镜头或 3D 渲染"
+        - "界面、音效或菜单"
+        - "其他"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: "怎样复现？ / Steps to reproduce"
+      description: "从进入游戏开始，写出触发问题的操作。"
+      placeholder: |
+        1. 进入游戏，使用电影 3D
+        2. 按住 S 两秒后松开
+        3. …
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "实际发生了什么？ / Actual result"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "你期待发生什么？ / Expected result"
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: "复现频率 / Frequency"
+      options:
+        - "每次"
+        - "偶尔"
+        - "只遇到一次"
+        - "未确认"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: "系统、浏览器与画质 / Environment (optional)"
+      placeholder: "例如 Android + Chrome，流畅 3D"
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "截图、录屏或备注 / Evidence (optional)"
+      description: "如果愿意，可拖入裁剪过的截图/录屏，或描述游戏时间和种子。不要上传包含私人信息的内容。"

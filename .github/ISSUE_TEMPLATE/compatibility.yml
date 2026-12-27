@@ -1,0 +1,66 @@
+name: "📱 兼容性与性能 / Compatibility & performance"
+description: "反馈黑屏、卡顿、触屏操作、画质回退或布局问题。"
+title: "[Compatibility] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢帮忙验证不同设备上的体验！无需提供任何个人信息。
+        可选择描述系统和浏览器；不要上传设备序列号、IP、设备唯一标识、账号资料或带通知的截图。
+  - type: dropdown
+    id: device_class
+    attributes:
+      label: "设备类型 / Device type"
+      options:
+        - "Android 手机或平板"
+        - "iPhone / iPad"
+        - "Windows 电脑"
+        - "Mac"
+        - "Linux 电脑"
+        - "其他"
+    validations:
+      required: true
+  - type: input
+    id: system_browser
+    attributes:
+      label: "系统与浏览器版本 / OS and browser (optional)"
+      placeholder: "例如 Android 16 / Chrome；不知道可留空"
+  - type: dropdown
+    id: quality
+    attributes:
+      label: "当时的画质档位 / Quality setting"
+      options:
+        - "电影 3D / HIGH"
+        - "标准 3D / MEDIUM"
+        - "低画质 3D / LOW"
+        - "流畅 3D / ULTRA"
+        - "兼容 2D / COMPAT"
+        - "尚未进入游戏或不确定"
+    validations:
+      required: true
+  - type: dropdown
+    id: orientation
+    attributes:
+      label: "屏幕方向 / Screen orientation"
+      options:
+        - "竖屏"
+        - "横屏"
+        - "电脑窗口"
+        - "不确定"
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: "遇到什么现象？如何触发？ / Symptoms and steps"
+      description: "例如主菜单黑屏、进入以后卡顿、潜沙键松开仍持续、按键重叠。"
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: "有没有尝试切换画质或浏览器？ / Workaround (optional)"
+      description: "如尝试过，请说明哪种设置改善了体验。无需额外安装软件。"
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "截图、录屏、帧率记录 / Evidence (optional)"
+      description: "先移除私人内容；只有在方便时才提供。"

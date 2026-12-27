@@ -1,0 +1,54 @@
+name: "✨ 玩法与画质建议 / Gameplay & visuals"
+description: "指出一个最值得改进的玩法、动作、镜头或画面细节。"
+title: "[Suggestion] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        我们希望逐步提高游戏质量，尤其是玩法手感、沙面交互和画面的真实感。
+        此 Issue 公开可见，请勿上传私人内容或未获授权的素材。
+  - type: dropdown
+    id: area
+    attributes:
+      label: "建议方向 / Area"
+      options:
+        - "沙丘、风沙与沙层反馈"
+        - "虫体质感、模型和光照"
+        - "骑手模型、动作和接触"
+        - "镜头构图和运动"
+        - "冲刺、漂移、潜沙或吞噬手感"
+        - "成长、AI 难度和游戏目标"
+        - "HUD、触屏操作、音效或可访问性"
+        - "其他"
+    validations:
+      required: true
+  - type: textarea
+    id: feedback
+    attributes:
+      label: "当前体验怎么样？ / What feels wrong or good?"
+      description: "描述你最在意的具体细节。"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "希望怎么改？ / Suggested change"
+      description: "写一个理想效果或改进方式，欢迎用自己的话描述。"
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: "对体验的影响 / Impact"
+      options:
+        - "严重影响游玩"
+        - "影响沉浸感"
+        - "有明显优化空间"
+        - "细节打磨"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: "补充说明 / Extra context (optional)"
+      description: "可说明发生场景、视角、画质档位或添加不含私人信息的截图。"

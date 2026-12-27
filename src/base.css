@@ -1,0 +1,20 @@
+:root { color-scheme: dark; font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; background: #1b120f; color: #fff5e3; font-synthesis: none; }
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #game { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+#game { position: relative; isolation: isolate; background: #362319; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: 0; touch-action: none; }
+#ui { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+#loading { position: absolute; inset: 0; z-index: 9; display: flex; flex-direction: column; gap: 15px; align-items: center; justify-content: center; padding: 32px; background: radial-gradient(ellipse at 50% 70%, #664125, #211712 60%, #100d0c); text-align: center; }
+#loading.hidden { display: none; }
+#loading p { font-weight: 800; font-size: clamp(30px, 6vw, 52px); margin: 0; letter-spacing: .1em; }
+#loading p small { display: block; font-size: .34em; letter-spacing: .28em; color: #f9b468; margin-top: 4px; }
+#loading strong { font-size: 15px; color: #e9c89e; font-weight: 500; max-width: 30rem; line-height: 1.65; }
+.loading-mark { display: grid; grid-template-columns: repeat(3, 11px); gap: 8px; transform: rotate(30deg); }
+.loading-mark span { display: block; background: #e6a85e; height: 34px; border-radius: 7px; animation: breathing 1.4s infinite alternate ease-in-out; }
+.loading-mark span:nth-child(2) { animation-delay: .17s; }
+.loading-mark span:nth-child(3) { animation-delay: .34s; }
+@keyframes breathing { to { opacity:.25; transform: scaleY(.4); } }
+@media (prefers-reduced-motion: reduce) { .loading-mark span { animation: none; } }
+/* Canvas compatibility view is purely visual. The primary canvas retains
+   pointer/keyboard input bindings while it is transparent behind this layer. */
+#compat-canvas { display:none; position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none;touch-action:none; }

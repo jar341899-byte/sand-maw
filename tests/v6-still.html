@@ -1,0 +1,23 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>V6 HIGH静态回放（QA only）</title><style>html,body{margin:0;background:#1c1c1c;color:white;font:12px system-ui}canvas{display:block;margin:12px auto 0;width:960px;height:600px}pre{max-width:960px;margin:8px auto;white-space:pre-wrap}</style><canvas id="screen"></canvas><pre id="stats">Preparing actual HIGH WebGL still replay…</pre><script type="module">
+import {createGame,updateGame} from '../src/gameplay.js';
+import {createVisual} from '../src/visual.js';
+const p=new URLSearchParams(location.search),shot=p.get('shot')||'straight';
+const game=createGame({seed:14261226}),v=createVisual(document.querySelector('#screen'));
+v.setQuality('high'); v.resize(); v.render(game,1/60,false);
+const stats=document.querySelector('#stats');
+for(let i=0;i<60;i++){const m=v.getVisualMetrics();if(m.riderDetail?.assetMapsLoaded>=5&&m.wormDetail?.assetMapsApplied>=3&&m.desertV3?.assetMapsLoaded>=3)break;await new Promise(r=>setTimeout(r,200));}
+game.status='playing';
+const duration=shot==='drift'?2.25:shot==='crest'?2.85:shot==='high'?10:shot==='entry'?.82:shot==='dive'?2.7:shot==='emerge'?2.99:shot==='surfaced'?4.5:2.5;
+let events=[];for(let i=0;i<Math.round(duration*60);i++){
+ const t=i/60;let input={};
+ if(['entry','dive','emerge','surfaced'].includes(shot))input={dive:t>=.5&&t<2.7};
+ if(shot==='drift'&&t>1)input={steer:1,drift:true};
+ if(shot==='crest')input={boost:true,steer:t<1?-1:0};
+ if(shot==='high')input={steer:Math.sin(t*1.45)>.3?.72:Math.sin(t*1.45)<-.3?-.65:0,drift:Math.floor(t/2)%2===1,boost:t<3};
+ updateGame(game,input,1/60); if(game.events?.length)events.push(...game.events);
+ if(i%6===5){game.events=events;v.render(game,.1,false);events=[];}
+}
+if(shot==='high')v.setViewMode('high');
+v.render(game,1/60,true);
+stats.textContent=JSON.stringify({kind:'QA static high-quality replay, NOT realtime',shot,elapsed:game.elapsed,status:game.status,score:game.score,player:{x:game.player.x,z:game.player.z,angle:game.player.angle,driftAngle:game.player.driftAngle,jumpHeight:game.player.jumpHeight,airborne:game.player.airborne,diveState:game.player.diveState,diveDepth:game.player.diveDepth,diveProgress:game.player.diveProgress,bodyDepth:game.player.body.map(p=>p.diveDepth),energy:game.player.energy},visual:v.getVisualMetrics(),drawCalls:v.renderer.info.render.calls,triangles:v.renderer.info.render.triangles});
+document.documentElement.dataset.qaStill='ready';</script></html>
