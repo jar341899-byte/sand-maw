@@ -4,6 +4,7 @@ import {createWormV3} from './worm-v3.js';
 import {createDesertV3} from './desert-v3.js';
 import {CINEMA_SUN,CINEMA_FOG,createCinematicLighting,centerSunShadow} from './cinematic-lighting.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+import {billboardBounds,selectVisibleLabels} from './label-layout.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
@@ -697,6 +698,7 @@ export function createVisual(canvas) {
       const line='MAW '+String(w.id).replace(/^ai-?/,'')+'  ·  '+Math.round((w.length||13)*5)+'m';
       if(vis.labelText!==line){vis.labelText=line;const lc=vis.labelCtx;lc.clearRect(0,0,256,64);lc.fillStyle='rgba(34,22,15,.78)';lc.fillRect(12,9,232,46);lc.strokeStyle='rgba(228,192,137,.55)';lc.strokeRect(12,9,232,46);lc.font='bold 23px Arial';lc.textAlign='center';lc.textBaseline='middle';lc.fillStyle='#fff0d4';lc.fillText(line,128,32);vis.labelTex.needsUpdate=true;}
       vis.label.position.set(hx,headY+r*1.35+.8,hz);vis.label.visible=true;
+      vis.labelDistance=distance;vis.labelDanger=!!danger;
     }
     if(quality!=='high'&&(grace||((danger||edible)&&relativeDistance<30))){
       vis.marker.visible=true;
@@ -927,6 +929,26 @@ export function createVisual(canvas) {
       else {sun.target.position.set(player.x,0,player.z);sun.position.set(player.x-35,16,player.z+34);sun.target.updateMatrixWorld();}
     }
   }
+  // Resolve tag collisions in screen coordinates using this frame's actual
+  // camera, including cinematic drift roll and portrait/high-view projection.
+  let priorLabels=new Set(),labelLayout={candidates:0,visible:0,suppressed:0,width:0,height:0,labels:[]};
+  const labelViewPosition=new THREE.Vector3();
+  function layoutWormLabels(){
+    const candidates=[];
+    camera.updateMatrixWorld(true);
+    for(const [id,vis] of wormVisuals){
+      if(!vis.label.visible)continue;
+      vis.label.visible=false;
+      labelViewPosition.copy(vis.label.position).applyMatrix4(camera.matrixWorldInverse);
+      const bounds=billboardBounds(labelViewPosition,vis.label.scale.x,vis.label.scale.y,camera.projectionMatrix.elements,width,height,camera.near,camera.far);
+      candidates.push({id,bounds,distance:vis.labelDistance,danger:vis.labelDanger});
+    }
+    const accepted=selectVisibleLabels(candidates,width,height,{previous:priorLabels});
+    priorLabels=new Set(accepted.map(c=>c.id));
+    for(const c of accepted)wormVisuals.get(c.id).label.visible=true;
+    labelLayout={candidates:candidates.length,visible:accepted.length,suppressed:candidates.length-accepted.length,width,height,
+      labels:accepted.map(({id,bounds,distance,danger})=>({id,bounds,distance,danger}))};
+  }
   function getVisualMetrics(){
     // Computed only when the debug/QA snapshot asks, never in the render loop.
     let riderScreen=null;
@@ -937,7 +959,7 @@ export function createVisual(canvas) {
       riderScreen={head,feet,height:Math.abs(feet.y-head.y),left:project(.18,.67,-.51),right:project(.18,.67,.51)};
     }
     let trailSamples=0;for(let i=0;i<traceCount;i++)if(traceB[i]>-1000)trailSamples++;
-    return {viewMode,quality,riderScreen,riderDiveDepth,riderVisible:rider.visible,riderY:rider.position.y,riderSurfaceY,cameraGroundClearance:camera.position.y-sandHeight(camera.position.x,camera.position.z),diveWakeSamples,trailSamples,desertV3:desertV3?.metrics?.()??null,cinematicLighting:quality==='high'?cinematicLighting.metrics():null,riderDetail:riderV3?.getRiderMetrics?.()??null,wormDetail:wormsV3.get('player')?.metrics?.()??null,wormCount:wormsV3.size,cameraPose:{position:camera.position.toArray(),fov:camera.fov,heading},tubeCount:[...wormVisuals.values()].filter(v=>v.tube?.mesh.visible).length};
+    return {viewMode,quality,labelLayout,riderScreen,riderDiveDepth,riderVisible:rider.visible,riderY:rider.position.y,riderSurfaceY,cameraGroundClearance:camera.position.y-sandHeight(camera.position.x,camera.position.z),diveWakeSamples,trailSamples,desertV3:desertV3?.metrics?.()??null,cinematicLighting:quality==='high'?cinematicLighting.metrics():null,riderDetail:riderV3?.getRiderMetrics?.()??null,wormDetail:wormsV3.get('player')?.metrics?.()??null,wormCount:wormsV3.size,cameraPose:{position:camera.position.toArray(),fov:camera.fov,heading},tubeCount:[...wormVisuals.values()].filter(v=>v.tube?.mesh.visible).length};
   }
   function setViewMode(mode){const next=mode==='high'?'high':'cinematic';if(next===viewMode)return viewMode;viewMode=next;cameraReady=false;camera.position.set(0,0,0);camLook.set(0,0,0);width=height=0;resize();return viewMode;}
   function setQuality(q){
@@ -986,6 +1008,7 @@ export function createVisual(canvas) {
     updateTraces(state,elapsed);
     if(quality!=='high')updateDust(state,dt);
     updateCamera(player,dt,state.events);
+    layoutWormLabels();
     if(quality==='high'){
       if(!desertV3){desertV3=createDesertV3({scene,worldSize:state.worldSize||192,terrainHeight:sandHeight});if(!desertV3.group.parent)scene.add(desertV3.group);}
       terrain.visible=false;traceMesh.visible=false;dust.visible=false;
@@ -999,7 +1022,7 @@ export function createVisual(canvas) {
   }
   function clearWormVisuals(){
     for(const [id,a] of wormVisuals){scene.remove(a.head,a.segs,a.track,a.marker,a.label);a.labelMat.dispose();a.labelTex.dispose();if(a.tube){scene.remove(a.tube.mesh);a.tube.g.dispose();a.tube.material.dispose();}a.segs.dispose();a.teeth.dispose();a.mat.dispose();a.rimMat.dispose();a.trackG.dispose();a.trackM.dispose();a.markerMat.dispose();}
-    wormVisuals.clear();
+    wormVisuals.clear();priorLabels.clear();
   }
   function reset(){
     rider.visible=false;riderBank=0;riderDiveDepth=0;riderSurfaceY=0;riderLocated=false;clearV3Worms();clearV3Desert();clearTraces();cameraReady=false;heading=0;cameraRange=1;camera.position.set(0,0,0);camLook.set(0,0,0);camAnchor.set(0,0,0);shake=0;elapsed=0;lastEventsRef=null;lastShakeEvents=null;
