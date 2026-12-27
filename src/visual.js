@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {createRiderV3} from './rider-v3.js';
+import {installRiderReadability} from './rider-readability.js';
 import {createWormV3} from './worm-v3.js';
 import {createDesertV3} from './desert-v3.js';
 import {CINEMA_SUN,CINEMA_FOG,createCinematicLighting,centerSunShadow} from './cinematic-lighting.js';
@@ -50,7 +51,7 @@ function headGeometry(lite=false){
   ].map(([x,y])=>new THREE.Vector2(x,y)),lite?10:20);g.rotateZ(-Math.PI/2);return g;
 }
 
-export function createVisual(canvas) {
+export function createVisual(canvas,{riderBounce=1}={}) {
   const renderer=new THREE.WebGLRenderer({canvas,antialias:!MOBILE,alpha:false,powerPreference:'high-performance'});
   let quality=MOBILE?'medium':'high';
   renderer.outputColorSpace=THREE.SRGBColorSpace;
@@ -558,7 +559,7 @@ export function createVisual(canvas) {
   heroCloth.castShadow=true;rider.add(heroCloth,heroMetal);
   function updateRiderTier(){
     const fine=quality==='high'||quality==='medium';
-    if(quality==='high'&&!riderV3){riderV3=createRiderV3();rider.add(riderV3.group);}
+    if(quality==='high'&&!riderV3){riderV3=createRiderV3();installRiderReadability(riderV3.group,riderBounce);rider.add(riderV3.group);}
     for(const m of legacyRiderParts)m.visible=!fine;
     heroCloth.visible=heroMetal.visible=quality==='medium';
     if(riderV3)riderV3.group.visible=quality==='high';
@@ -991,6 +992,7 @@ export function createVisual(canvas) {
         let fine=wormsV3.get(id);
         if(!fine){fine=createWormV3(w,{quality,own:w.id===player?.id});wormsV3.set(id,fine);scene.add(fine.group);}
         fine.group.visible=true;fine.update(w,sandHeight,dt);
+        if(a.own&&rider.visible&&riderV3)riderV3.anchorToWorm(fine.mesh);
         if(fine.mesh?.material)a.shell.material=fine.mesh.material;a.shell.geometry=headGeoV3;
         if(a.tube)a.tube.mesh.visible=false;a.segs.visible=false;
       }else if(wormsV3.has(id))wormsV3.get(id).group.visible=false;

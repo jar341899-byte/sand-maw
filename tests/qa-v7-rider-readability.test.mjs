@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {riderBounceIrradiance,installRiderReadability} from '../src/rider-readability.js';
+import {CINEMA_SUN,createCinematicLighting} from '../src/cinematic-lighting.js';
+const normal=[CINEMA_SUN.x,CINEMA_SUN.y,CINEMA_SUN.z];
+const luminance=c=>.2126*c[0]+.7152*c[1]+.0722*c[2];
+test('SM-004 bounded rider diffuse bounce targets unlit-facing normals without a camera',()=>{
+  const front=luminance(riderBounceIrradiance(normal)),back=luminance(riderBounceIrradiance(normal.map(x=>-x)));
+  assert.ok(back>front*3.5);assert.ok(back<.32);assert.ok(front>.05);
+  assert.deepEqual(riderBounceIrradiance([1,0,0],0),[0,0,0]);
+  assert.deepEqual(riderBounceIrradiance([0,0,0]),[0,0,0]);
+  assert.deepEqual(riderBounceIrradiance(normal,100),riderBounceIrradiance(normal));
+});
+test('SM-004 rider-only hook chains existing and horizon shaders once',()=>{
+  const root=new THREE.Group(),rider=new THREE.Group();root.add(rider);
+  const mat=new THREE.MeshStandardMaterial(),outside=new THREE.MeshStandardMaterial(),basic=new THREE.MeshBasicMaterial();
+  mat.onBeforeCompile=shader=>{shader.fragmentShader+='\n// existing-cloth-map';};mat.customProgramCacheKey=()=> 'cloth-map';
+  const g=new THREE.BoxGeometry();rider.add(new THREE.Mesh(g,mat),new THREE.Mesh(g,mat),new THREE.Mesh(g,basic));root.add(new THREE.Mesh(g,outside));
+  assert.equal(installRiderReadability(rider,0),0);
+  assert.equal(installRiderReadability(rider),1);
+  assert.equal(installRiderReadability(rider),0);
+  const lighting=createCinematicLighting(()=>0);lighting.attach(root);
+  const shader={uniforms:{},vertexShader:'#include <common>\n#include <project_vertex>',fragmentShader:'#include <common>\n#include <lights_fragment_end>'};
+  mat.onBeforeCompile(shader,null);
+  assert.ok(shader.fragmentShader.includes('existing-cloth-map'));
+  assert.ok(shader.fragmentShader.includes('riderBounceN'));
+  assert.ok(shader.fragmentShader.includes('cineSunVisibility'));
+  assert.ok(shader.fragmentShader.includes('radiance+=riderEnv'));
+  assert.match(mat.customProgramCacheKey(),/cloth-map\|rider-bounce-sm004-v1\|cinematic-horizon-v6/);
+  const untouched={uniforms:{},vertexShader:'#include <common>\n#include <project_vertex>',fragmentShader:'#include <common>\n#include <lights_fragment_end>'};outside.onBeforeCompile(untouched,null);assert.ok(!untouched.fragmentShader.includes('riderBounceN'));
+  g.dispose();mat.dispose();outside.dispose();basic.dispose();lighting.dispose();
+});

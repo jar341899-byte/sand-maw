@@ -42,9 +42,10 @@
 
 ## 当前版本与边界
 
-目前是 **V6 单人研发原型**：玩家与 18 条本地 AI 沙虫竞技，具有三维深度潜沙、沙面压力波、沙浪、入沙/出沙粒子、漂移、自然越丘腾空、成长及吞噬。高档画质使用原创程序化几何、本地 PBR 贴图与方向性地形遮挡。电影画质是研发方向，不代表已达到商用 AAA 游戏画质或其他游戏的完全复刻。
+目前是 **V7 单人研发原型**：玩家与 18 条本地 AI 沙虫竞技，具有三维深度潜沙、沙面压力波、沙浪、入沙/出沙粒子、漂移、自然越丘腾空、成长及吞噬。高档画质使用原创程序化几何、本地 PBR 贴图与方向性地形遮挡。电影画质是研发方向，不代表已达到商用 AAA 游戏画质或其他游戏的完全复刻。
 
 - 默认保持电影 3D；可手动切换其他档位。WebGL 不可用时可能回退到 2D 兼容视图，后者不是完整 3D。
+- V7 改进标签避让、骑手接触、虫体风化材质和逆光可读性。已知性能及输入优先级反馈仍需维护者确认后进一步处理。
 - 没有在线多人、账号、跨设备排行榜或服务器存档功能。
 - 不同手机和电脑的实时性能仍需要广泛测试。特别欢迎移动端、低性能设备和不同浏览器的体验反馈。
 - 本项目是独立原创游戏，与任何影视作品、商业游戏或其权利方无隶属、授权或官方关联。未使用参考作品的专有模型、贴图、源码或音乐。
@@ -86,6 +87,7 @@ Sand Maw is an independent, single-player browser-game prototype about riding an
 Use **A/D** or the arrow keys to steer; hold **Space** to surge, **S** to dive (release to surface), **Shift** to drift, **J** to jump, and **C** to switch views. On touchscreens, use the joystick and SURGE, DIVE and DRIFT buttons; double-tap SURGE to jump.
 
 We're looking for reports on diving and emerging, movement and collision, sand effects, rider animation, lighting, camera behavior, and browser performance. This is an early prototype, not a finished AAA release. No game account is needed. Please keep any personal information out of public issue reports and screenshots.
+
 ## 自动迭代（维护者） / Fresh-session development
 
 `roadmap.md` 是经确认的任务清单；`progress.md` 是测试和验收证据日志。
