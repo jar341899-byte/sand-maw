@@ -1,11 +1,19 @@
 import * as THREE from 'three';
 import {createRiderV3} from './rider-v3.js';
-import {installRiderReadability} from './rider-readability.js';
 import {createWormV3} from './worm-v3.js';
 import {createDesertV3} from './desert-v3.js';
-import {CINEMA_SUN,CINEMA_FOG,createCinematicLighting,centerSunShadow} from './cinematic-lighting.js';
+import {CINEMA_SUN,createCinematicLighting,centerSunShadow} from './cinematic-lighting.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
-import {billboardBounds,selectVisibleLabels} from './label-layout.js';
+import {RIDER_SCALE,CAMERA_HEIGHT_OFFSET,cinematicFov,cinematicFollow} from './camera-framing.js';
+import {GROUND_CLEARANCE,stepHeading,stepRoll,stepOrbit,stepZoom,clampOrbit,clampZoom,clampFollowDistance} from './camera-motion.js';
+import {stepBank,footLift,crouch,pitchTarget} from './rider-pose.js';
+import {dustPlan,dustAlpha} from './dust-emission.js';
+import {TRACE_CAP_MAX,TRACE_LANES,TRACE_LANE_COLORS,TRACE_LIFE,TRACE_OPACITY,tracePlan,traceAlpha} from './trail-groove.js';
+import {SHELL_MATERIAL,MOUTH,tubeFold,mouthOpenTarget,stepMouth,mouthScale,mouthGlow} from './worm-shell.js';
+import {SPICE,spiceSize,spicePulse,haloPlan,pickupBurst} from './spice-glow.js';
+import {nameplatePlan,wormName} from './event-feed.js';
+import {GRADE,gradeFor,glslVec3} from './color-grade.js';
+import {signaturePlan,dustEmitterAllowed} from './quality-degrade.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
@@ -13,6 +21,7 @@ const lerp=(a,b,t)=>a+(b-a)*t;
 const damp=(dt,k)=>1-Math.exp(-Math.max(0,dt)*k);
 const angDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 import {terrainHeight as sandHeight} from './terrain.js';
+import {RIPPLE,FOG_DENSITY} from './dune-detail.js';
 export {sandHeight};
 function randomSeed(seed=39122) {
   let a=seed>>>0;return ()=>{a=(1664525*a+1013904223)>>>0;return a/4294967296;};
@@ -51,17 +60,17 @@ function headGeometry(lite=false){
   ].map(([x,y])=>new THREE.Vector2(x,y)),lite?10:20);g.rotateZ(-Math.PI/2);return g;
 }
 
-export function createVisual(canvas,{riderBounce=1}={}) {
+export function createVisual(canvas) {
   const renderer=new THREE.WebGLRenderer({canvas,antialias:!MOBILE,alpha:false,powerPreference:'high-performance'});
   let quality=MOBILE?'medium':'high';
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure=.98;
+  renderer.toneMappingExposure=GRADE.standard.exposure;
   renderer.shadowMap.enabled=true;
   renderer.shadowMap.type=THREE.PCFShadowMap;
   const scene=new THREE.Scene();
-  scene.background=new THREE.Color(0xc4ac91);
-  scene.fog=new THREE.FogExp2(0xb3a08c,.0085);
+  scene.background=new THREE.Color(GRADE.standard.fog);
+  scene.fog=new THREE.FogExp2(GRADE.standard.fog,FOG_DENSITY.standard);
   const camera=new THREE.PerspectiveCamera(66,1,.12,450);
   const sky=new THREE.Mesh(new THREE.SphereGeometry(250,24,12),new THREE.ShaderMaterial({
     side:THREE.BackSide,depthWrite:false,uniforms:{uFilm:{value:quality==='high'?1:0},uFilmSun:{value:new THREE.Vector3(CINEMA_SUN.x,CINEMA_SUN.y,CINEMA_SUN.z).normalize()}},
@@ -69,7 +78,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     fragmentShader:`varying vec3 vDir;uniform float uFilm;uniform vec3 uFilmSun;
       void main(){
         vec3 n=normalize(vDir);
-        vec3 horizon=vec3(.78,.67,.54), upper=vec3(.39,.42,.43);
+        vec3 horizon=${glslVec3(GRADE.standard.skyHorizon)}, upper=${glslVec3(GRADE.standard.skyUpper)};
         float h=pow(clamp(n.y*1.1,0.,1.),.62);
         vec3 c=mix(horizon,upper,h);
         vec3 s=normalize(vec3(-.55,.24,.68));
@@ -81,7 +90,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
         c=mix(c,vec3(1.,.85,.57),smoothstep(.9970,.9991,d));
         // Display-space sky and fog share this dusty neutral horizon.
         float elev=max(0.,n.y);
-        vec3 air=mix(vec3(.767,.702,.604),vec3(.46,.49,.51),pow(clamp(elev*1.5,0.,1.),.79));
+        vec3 air=mix(${glslVec3(GRADE.film.skyHorizon)},${glslVec3(GRADE.film.skyUpper)},pow(clamp(elev*1.5,0.,1.),.79));
         float align=max(0.,dot(n,uFilmSun));
         // Broad warm aerosol scattering remains tied to the real light.
         float forward=pow(align,2.8)*exp(-elev*1.7);
@@ -93,8 +102,8 @@ export function createVisual(canvas,{riderBounce=1}={}) {
         gl_FragColor=vec4(c,1.);
       }`
   }));scene.add(sky);
-  const skyFill=new THREE.HemisphereLight(0xd8dce3,0x694b36,.92);scene.add(skyFill);
-  const sun=new THREE.DirectionalLight(0xffdfbc,3.43);
+  const skyFill=new THREE.HemisphereLight(GRADE.standard.hemiSky,GRADE.standard.hemiGround,GRADE.standard.hemiIntensity);scene.add(skyFill);
+  const sun=new THREE.DirectionalLight(GRADE.standard.sun,GRADE.standard.sunIntensity);
   sun.position.set(-35,16,34); sun.castShadow=true;
   sun.shadow.mapSize.set(MOBILE?1024:2048,MOBILE?1024:2048);
   const ss=42; Object.assign(sun.shadow.camera,{left:-ss,right:ss,top:ss,bottom:-ss,near:2,far:130});
@@ -104,15 +113,16 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   function applyCinemaPreset(){
     const film=quality==='high';
     sky.material.uniforms.uFilm.value=film?1:0;
-    scene.fog.color.set(film?CINEMA_FOG:0xb3a08c);
-    scene.fog.density=film?.0082:.0085;
-    scene.background.set(film?CINEMA_FOG:0xc4ac91);
-    renderer.toneMappingExposure=film?1.045:.98;
-    sun.color.set(film?0xffe7ce:0xffdfbc);
-    sun.intensity=film?3.9:3.43;
-    skyFill.color.set(film?0xd9e1ea:0xd8dce3);
-    skyFill.groundColor.set(film?0x90745d:0x694b36);
-    skyFill.intensity=film?1.06:.92;
+    const grade=gradeFor(film);
+    scene.fog.color.set(grade.fog);
+    scene.fog.density=film?FOG_DENSITY.film:FOG_DENSITY.standard;
+    scene.background.set(grade.fog);
+    renderer.toneMappingExposure=grade.exposure;
+    sun.color.set(grade.sun);
+    sun.intensity=grade.sunIntensity;
+    skyFill.color.set(grade.hemiSky);
+    skyFill.groundColor.set(grade.hemiGround);
+    skyFill.intensity=grade.hemiIntensity;
     sun.shadow.normalBias=film?.045:.12;
     sun.shadow.bias=film?-.00018:-.00035;
     sun.shadow.camera.far=film?160:130;
@@ -125,10 +135,10 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   let desertV3=null,riderV3=null;const wormsV3=new Map();
   function clearV3Worms(){for(const v of wormsV3.values()){scene.remove(v.group);v.dispose?.();}wormsV3.clear();}
   function clearV3Desert(){if(desertV3){scene.remove(desertV3.group);desertV3.dispose?.();desertV3=null;}}
-  const sandMaterial=new THREE.MeshStandardMaterial({color:0xb19a80,roughness:.98,metalness:0});
+  const sandMaterial=new THREE.MeshStandardMaterial({color:GRADE.sand,roughness:.98,metalness:0});
   // Low tier uses the same sculpted geometry and physical sun direction, but the cheaper
   // Lambert shader and a reduced ripple field avoid expensive per-fragment PBR/noise.
-  const lowSandMaterial=new THREE.MeshLambertMaterial({color:0xb19a80});
+  const lowSandMaterial=new THREE.MeshLambertMaterial({color:GRADE.sand});
   // Cheap repeated wind relief for ultra (one texture sample, baked vertex sunlight).
   const sandLiteBytes=new Uint8Array(128*128*4),sandRng=randomSeed(9120);
   for(let y=0;y<128;y++)for(let x=0;x<128;x++){
@@ -152,10 +162,10 @@ export function createVisual(canvas,{riderBounce=1}={}) {
         `).replace('#include <color_fragment>',low?`#include <color_fragment>
         vec2 p=vSandPosition.xz;
         float broad=ns(p*.038)*.42+.08;
-        float closeup=1.-smoothstep(18.,59.,length(cameraPosition-vSandPosition));
+        float closeup=1.-smoothstep(${RIPPLE.low.fadeNear.toFixed(1)},${RIPPLE.low.fadeFar.toFixed(1)},length(cameraPosition-vSandPosition));
         float detail=0.;
         if(closeup>.015){
-          float phase=dot(p,vec2(.35,.94))*4.2+ns(p*.061)*6.;
+          float phase=dot(p,vec2(.35,.94))*${RIPPLE.low.freq.toFixed(2)}+ns(p*.061)*6.;
           float crest=.5+.5*sin(phase);crest*=crest;crest*=crest;
           detail=closeup*crest*.14;
         }
@@ -163,11 +173,11 @@ export function createVisual(canvas,{riderBounce=1}={}) {
         `:`#include <color_fragment>
         vec2 p=vSandPosition.xz;
         float broad=ns(p*.031)*.40+ns(p*.14)*.17;
-        float closeup=1.-smoothstep(20.,72.,length(cameraPosition-vSandPosition));
+        float closeup=1.-smoothstep(${RIPPLE.medium.fadeNear.toFixed(1)},${RIPPLE.medium.fadeFar.toFixed(1)},length(cameraPosition-vSandPosition));
         float detail=0.;
         if(closeup>.012){
           vec2 wind=p+vec2(12.*ns(p*.031+vec2(4.,9.)),8.*ns(p*.046+vec2(7.,3.)));
-          float phase=dot(wind,vec2(.35,.94))*5.8+ns(p*.21)*5.2+sin(p.x*.14+sin(p.y*.065))*2.8;
+          float phase=dot(wind,vec2(.35,.94))*${RIPPLE.medium.freq.toFixed(2)}+ns(p*.21)*5.2+sin(p.x*.14+sin(p.y*.065))*2.8;
           float crest=pow(.5+.5*sin(phase),3.);
           float fine=ns(p*4.2);
           float rippleMask=smoothstep(.25,.85,ns(p*.105)+ns(p*.26)*.20);
@@ -177,7 +187,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
         diffuseColor.rgb*=.66+broad*.76+detail;
         diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(1.04,.93,.82),ns(p*.017)*.38);
         `);
-    };material.customProgramCacheKey=()=>low?'sand-ripple-low-v4':'sand-ripple-v4';
+    };material.customProgramCacheKey=()=>low?'sand-ripple-low-v5':'sand-ripple-v5';
   }
   installSandShader(sandMaterial,false);installSandShader(lowSandMaterial,true);
 
@@ -230,10 +240,13 @@ export function createVisual(canvas,{riderBounce=1}={}) {
 
   // Sand grooves persist in world space after the creature passes. The central strip
   // stays dark and its shoulders catch light, creating a legible continuous trough.
-  const TRACE_CAP=1500, TRACE_VERTS=12, TRACE_IDX=30, TRACE_LIFE=38;
+  // Retention/fade/caps live in trail-groove.js: grooves stay legible 34s,
+  // fade out by 48s, and the pool is sized so it cannot recycle early.
+  const TRACE_CAP=TRACE_CAP_MAX, TRACE_VERTS=12, TRACE_IDX=30;
   const traceP=new Float32Array(TRACE_CAP*TRACE_VERTS*3), traceC=new Float32Array(traceP.length),traceB=new Float32Array(TRACE_CAP);
+  const traceA=new Float32Array(TRACE_CAP*TRACE_VERTS);
   traceB.fill(-10000);const traceIndices=[],traceLast=new Map();
-  const lane=[-1.24,-.83,-.58,.58,.83,1.24],laneColors=[0xbb865a,0xc79a69,0x583923,0x583923,0xc79a69,0xbb865a].map(c=>new THREE.Color(c));
+  const lane=TRACE_LANES,laneColors=TRACE_LANE_COLORS.map(c=>new THREE.Color(c));
   for(let slot=0;slot<TRACE_CAP;slot++){
     const base=slot*TRACE_VERTS;
     for(let row=0;row<2;row++)for(let j=0;j<6;j++){
@@ -244,25 +257,33 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   const traceG=new THREE.BufferGeometry();
   traceG.setAttribute('position',new THREE.BufferAttribute(traceP,3).setUsage(THREE.DynamicDrawUsage));
   traceG.setAttribute('color',new THREE.BufferAttribute(traceC,3));traceG.setIndex(traceIndices);traceG.setDrawRange(0,0);
-  const traceMat=new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:.69,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1});
-  const traceUV=new Float32Array(TRACE_CAP*TRACE_VERTS*2);
-  for(let slot=0;slot<TRACE_CAP;slot++)for(let row=0;row<2;row++)for(let j=0;j<6;j++){const k=(slot*TRACE_VERTS+row*6+j)*2;traceUV[k]=j/5;traceUV[k+1]=row;}
-  traceG.setAttribute('uv',new THREE.BufferAttribute(traceUV,2));
-  const traceMatFine=traceMat.clone();
-  traceMatFine.onBeforeCompile=shader=>{
-    shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nvarying vec2 vTraceUV;varying vec3 vTraceP;')
-      .replace('#include <begin_vertex>','#include <begin_vertex>\nvTraceUV=uv;vTraceP=position;');
-    shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`#include <common>
+  traceG.setAttribute('aTraceAlpha',new THREE.BufferAttribute(traceA,1).setUsage(THREE.DynamicDrawUsage));
+  const traceMat=new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:TRACE_OPACITY,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1});
+  // Per-segment age fade (traceAlpha) shared by both trace materials.
+  const applyTraceFade=(mat,fine)=>{
+    mat.onBeforeCompile=shader=>{
+      shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nattribute float aTraceAlpha;varying float vTraceAlpha;'+(fine?'varying vec2 vTraceUV;varying vec3 vTraceP;':''))
+        .replace('#include <begin_vertex>','#include <begin_vertex>\nvTraceAlpha=aTraceAlpha;'+(fine?'vTraceUV=uv;vTraceP=position;':''));
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>','#include <common>\nvarying float vTraceAlpha;'+(fine?`
       varying vec2 vTraceUV;varying vec3 vTraceP;
       float th(vec2 p){vec3 a=fract(vec3(p.xyx)*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
-    `).replace('#include <color_fragment>',`#include <color_fragment>
+    `:'')).replace('#include <color_fragment>',`#include <color_fragment>
+      diffuseColor.a*=vTraceAlpha;`+(fine?`
       float edge=abs(vTraceUV.x-.5)*2.;
       float rough=th(floor(vTraceP.xz*8.));
       float fold=.5+.5*sin(vTraceP.x*4.3+vTraceP.z*5.1+sin(vTraceP.z*.9)*1.8);
       diffuseColor.a*=1.-smoothstep(.71+rough*.10,1.,edge);
       diffuseColor.rgb*=.77+rough*.14+fold*.15;
-    `);
-  };traceMatFine.customProgramCacheKey=()=> 'sand-trough-fine-2c';
+    `:''));
+    };
+    mat.customProgramCacheKey=()=> fine?'sand-trough-fine-3':'sand-trough-fade-1';
+  };
+  applyTraceFade(traceMat,false);
+  const traceUV=new Float32Array(TRACE_CAP*TRACE_VERTS*2);
+  for(let slot=0;slot<TRACE_CAP;slot++)for(let row=0;row<2;row++)for(let j=0;j<6;j++){const k=(slot*TRACE_VERTS+row*6+j)*2;traceUV[k]=j/5;traceUV[k+1]=row;}
+  traceG.setAttribute('uv',new THREE.BufferAttribute(traceUV,2));
+  const traceMatFine=traceMat.clone();
+  applyTraceFade(traceMatFine,true);
   const traceMesh=new THREE.Mesh(traceG,quality==='high'||quality==='medium'?traceMatFine:traceMat);traceMesh.frustumCulled=false;traceMesh.renderOrder=1;scene.add(traceMesh);
   // Lower WebGL tiers retain a physical above-ground mound when the player is
   // entirely hidden, using one inexpensive dynamically sculpted sand strip.
@@ -274,7 +295,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   }
   wakeGeo.setAttribute('position',new THREE.BufferAttribute(wakeP,3).setUsage(THREE.DynamicDrawUsage));
   wakeGeo.setIndex(wakeIndex);wakeGeo.setDrawRange(0,0);
-  const wakeUltraMat=new THREE.MeshLambertMaterial({color:0xb19a80,side:THREE.DoubleSide});
+  const wakeUltraMat=new THREE.MeshLambertMaterial({color:GRADE.sand,side:THREE.DoubleSide});
   const wakeMesh=new THREE.Mesh(wakeGeo,wakeUltraMat);wakeMesh.frustumCulled=false;wakeMesh.visible=false;scene.add(wakeMesh);
   let diveWakeSamples=0;
   function updateDiveWake(w){
@@ -306,23 +327,24 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   let traceCursor=0,traceCount=0;
   function stampTrace(ax,az,bx,bz,width,time){
     const dx=bx-ax,dz=bz-az,len=Math.hypot(dx,dz);if(len<.001)return;
-    const nx=-dz/len,nz=dx/len,slot=traceCursor++%TRACE_CAP,base=slot*TRACE_VERTS*3;
+    const nx=-dz/len,nz=dx/len,slot=traceCursor++%tracePlan(quality).cap,base=slot*TRACE_VERTS*3;
     for(let row=0;row<2;row++)for(let j=0;j<6;j++){
       const x=(row?bx:ax)+nx*lane[j]*width,z=(row?bz:az)+nz*lane[j]*width,k=base+(row*6+j)*3;
       traceP[k]=x;traceP[k+1]=sandHeight(x,z)+(quality==='ultra'?.17:.10);traceP[k+2]=z;
     }
-    traceB[slot]=time;traceCount=Math.min(TRACE_CAP,traceCount+1);
+    traceB[slot]=time;traceCount=Math.min(tracePlan(quality).cap,traceCount+1);
+    for(let j=0;j<TRACE_VERTS;j++)traceA[slot*TRACE_VERTS+j]=1;
   }
   function updateTraces(state,time){
     let changed=false;
     for(const w of state.worms||[]){
       const previous=traceLast.get(w.id);
-      const inRange=w.id===state.player?.id||Math.hypot(w.x-state.player.x,w.z-state.player.z)<(quality==='ultra'?32:58);
+      const inRange=w.id===state.player?.id||Math.hypot(w.x-state.player.x,w.z-state.player.z)<signaturePlan(quality).groove.range;
       const grounded=w.alive!==false&&!w.airborne&&(w.jumpHeight||0)<.42&&(w.diveDepth||0)<.30*(w.size||1);
       if(!inRange||!grounded){traceLast.delete(w.id);continue;}
       if(!previous){traceLast.set(w.id,{x:w.x,z:w.z});continue;}
       const d=Math.hypot(w.x-previous.x,w.z-previous.z), own=w.id===state.player?.id;
-      const step=own?(quality==='ultra'?1.2:.75):(quality==='ultra'?2.6:1.8);
+      const plan=tracePlan(quality),step=own?plan.ownStep:plan.aiStep;
       if(d<step)continue;
       if(d>14){traceLast.set(w.id,{x:w.x,z:w.z});continue;}
       const width=(w.size||1)*(w.drifting?1.50:1.10),steps=Math.min(12,Math.ceil(d/step));
@@ -333,10 +355,24 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       }
       traceLast.set(w.id,{x:w.x,z:w.z});
     }
-    for(let z=0;z<traceCount;z++)if(traceB[z]>-1000&&time-traceB[z]>TRACE_LIFE){
-      traceB[z]=-10000;for(let j=0;j<TRACE_VERTS;j++)traceP[(z*TRACE_VERTS+j)*3+1]=-1000;changed=true;
+    // Age fade: full strength to TRACE_FADE_START, smooth to 0 at TRACE_LIFE,
+    // then the slot is retired. Alpha-only updates skip position uploads.
+    let alphaChanged=false;
+    for(let z=0;z<traceCount;z++){
+      if(traceB[z]<=-1000)continue;
+      const age=time-traceB[z];
+      if(age>TRACE_LIFE){
+        traceB[z]=-10000;for(let j=0;j<TRACE_VERTS;j++){traceP[(z*TRACE_VERTS+j)*3+1]=-1000;traceA[z*TRACE_VERTS+j]=0;}
+        changed=true;alphaChanged=true;continue;
+      }
+      const a=traceAlpha(age);
+      if(Math.abs(a-traceA[z*TRACE_VERTS])>.004){
+        for(let j=0;j<TRACE_VERTS;j++)traceA[z*TRACE_VERTS+j]=a;
+        alphaChanged=true;
+      }
     }
     if(changed){traceG.attributes.position.needsUpdate=true;traceG.setDrawRange(0,traceCount*TRACE_IDX);}
+    if(alphaChanged)traceG.attributes.aTraceAlpha.needsUpdate=true;
   }
   function clearTraces(){
     traceLast.clear();traceCursor=traceCount=0;traceB.fill(-10000);traceG.setDrawRange(0,0);
@@ -346,9 +382,11 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   const rimGeoLite=new THREE.TorusGeometry(.79,.16,5,12);rimGeoLite.rotateY(Math.PI/2);
   const innerGeo=new THREE.CircleGeometry(.657,24);innerGeo.rotateY(Math.PI/2);
   const toothGeo=new THREE.ConeGeometry(.086,.31,4); // stylized ivory mouth plates
-  const darkMouth=new THREE.MeshStandardMaterial({color:0x291b18,roughness:1,side:THREE.DoubleSide});
-  const darkMouthUltra=new THREE.MeshBasicMaterial({color:0x291b18,side:THREE.DoubleSide});
-  const toothMat=new THREE.MeshStandardMaterial({color:0xe9cda0,roughness:.68});
+  // Per-worm mouth cavity material (cloned in newWormVisual): deep dark when
+  // sealed, orange emissive glow as the jaw parts (worm-shell.js).
+  const darkMouth=new THREE.MeshStandardMaterial({color:MOUTH.cavityColor,emissive:MOUTH.glowColor,emissiveIntensity:0,roughness:1,side:THREE.DoubleSide});
+  const darkMouthUltra=new THREE.MeshBasicMaterial({color:MOUTH.cavityColor,side:THREE.DoubleSide});
+  const toothMat=new THREE.MeshStandardMaterial({color:0xe9cda0,roughness:SHELL_MATERIAL.tooth.roughness,metalness:SHELL_MATERIAL.tooth.metalness});
   const markGeo=new THREE.RingGeometry(.92,1,36);markGeo.rotateX(-Math.PI/2);
   const segWhite=new THREE.Color();
   const maxSeg=180;
@@ -384,7 +422,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     const g=new THREE.BufferGeometry();
     for(const [key,array] of [['position',vertices],['normal',normals],['color',colors]])g.setAttribute(key,new THREE.BufferAttribute(array,3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('uv',new THREE.BufferAttribute(uvs,2).setUsage(THREE.DynamicDrawUsage));g.setIndex(indices);g.setDrawRange(0,0);
-    const material=cheap?new THREE.MeshLambertMaterial({vertexColors:true,color:0xffffff}):new THREE.MeshStandardMaterial({vertexColors:true,color:0xffffff,map:skinTex,bumpMap:skinTex,bumpScale:.185,roughness:.92,metalness:0});
+    const material=cheap?new THREE.MeshLambertMaterial({vertexColors:true,color:0xffffff}):new THREE.MeshStandardMaterial({vertexColors:true,color:0xffffff,map:skinTex,bumpMap:skinTex,bumpScale:SHELL_MATERIAL.tube.bumpScale,roughness:SHELL_MATERIAL.tube.roughness,metalness:SHELL_MATERIAL.tube.metalness});
     const mesh=new THREE.Mesh(g,material);mesh.frustumCulled=false; scene.add(mesh);
     return {mesh,g,material,vertices,normals,colors,uvs,sides,stride,base,cheap};
   }
@@ -400,7 +438,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       if(len<1e-4){dx=Math.cos(w.angle||0);dz=Math.sin(w.angle||0);len=1;}
       dx/=len;dz/=len;
       const progress=i/Math.max(1,n-1),tail=1-.91*Math.pow(progress,5.8);
-      const phase=traveled/r*TAU/(w.ai?.91:.71)+(cheap?0:.24*Math.sin(traveled*.73)+.13*Math.cos(traveled/r*2.3)),fold=.88+.105*Math.cos(phase)+.025*Math.cos(phase*2);
+      const phase=traveled/r*TAU/(w.ai?.91:.71)+(cheap?0:.24*Math.sin(traveled*.73)+.13*Math.cos(traveled/r*2.3)),fold=tubeFold(phase);
       const rr=r*Math.max(.06,tail)*fold;
       const centerY=sandHeight(p.x,p.z)+r*.12-(p.diveDepth||0)+jump*Math.pow(1-progress,1.55);
       for(let j=0;j<=sides;j++){
@@ -422,6 +460,9 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   // Original procedural traveler: hood, short cloak, two long hooked riding tools.
   // +X is forward. Fixed human scale makes worm growth physically legible.
   const rider=new THREE.Group();scene.add(rider);rider.visible=false;
+  // Small human on a giant worm: shrink the figure relative to the body so
+  // the worm reads as the massive subject (see camera-framing.js).
+  rider.scale.setScalar(RIDER_SCALE);
   const cloth=new THREE.MeshLambertMaterial({color:0x74695c,side:THREE.DoubleSide}), hoodMat=new THREE.MeshLambertMaterial({color:0x544c44}),
     scarfMat=new THREE.MeshLambertMaterial({color:0x8e7c65,side:THREE.DoubleSide}), steel=new THREE.MeshLambertMaterial({color:0x58514b});
   const riderGeos=[];
@@ -559,14 +600,14 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   heroCloth.castShadow=true;rider.add(heroCloth,heroMetal);
   function updateRiderTier(){
     const fine=quality==='high'||quality==='medium';
-    if(quality==='high'&&!riderV3){riderV3=createRiderV3();installRiderReadability(riderV3.group,riderBounce);rider.add(riderV3.group);}
+    if(quality==='high'&&!riderV3){riderV3=createRiderV3();rider.add(riderV3.group);}
     for(const m of legacyRiderParts)m.visible=!fine;
     heroCloth.visible=heroMetal.visible=quality==='medium';
     if(riderV3)riderV3.group.visible=quality==='high';
     traceMesh.material=fine?traceMatFine:traceMat;
   }
   updateRiderTier();
-  let riderBank=0,riderDiveDepth=0,riderSurfaceY=0,riderLocated=false;
+  let riderBank=0,riderDiveDepth=0,riderSurfaceY=0,riderLocated=false,riderPitch=0,lastRiderTime=null;
   function placeRider(w,body,time){
     let i=1,d=0,f=1;const target=Math.max(1.25,(w.size||1)*1.6);
     for(;i<body.length-1;i++){
@@ -579,13 +620,20 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     const progress=(Math.max(0,i-1)+f)/Math.max(1,body.length-1);
     const ground=sandHeight(point.x,point.z);
     riderDiveDepth=point.diveDepth;riderSurfaceY=ground;riderLocated=true;
-    const mountLift=quality==='high'?Math.min(.18,r*.13)*(1-.4*Math.min(1,Math.abs(riderBank)/.65)):0;
+    // Frame-rate independent lean from drift slip + turn rate (rider-pose.js);
+    // headingRate is last frame's camera value, close enough for a pose.
+    const dt=lastRiderTime===null?1/60:clamp(time-lastRiderTime,0,.1);lastRiderTime=time;
+    riderBank=stepBank(riderBank,w.driftAngle||w.tailSlip||0,headingRate,w.drifting,dt);
+    riderPitch=lerp(riderPitch,pitchTarget(w.terrainSlope||0),damp(dt,4));
+    // footLift keeps the inside boot planted on the curved back instead of
+    // clipping through it; crouch sells weight. Both in rider local units.
+    const mountLift=(quality==='high'?Math.min(.18,r*.13):0)+(footLift(riderBank)-crouch(riderBank,w.boosting))*RIDER_SCALE;
     const y=ground+r*1.01+mountLift-riderDiveDepth+jump*Math.pow(1-progress,1.55);
     // The rider is physically carried below terrain with the body segment.
     // Once even the hood is safely below sand, stop rendering it and its shadow.
     rider.visible=y+1.85>ground;
     rider.position.set(point.x,y,point.z);rider.rotation.set(0,-direction,0,'YXZ');
-    const bank=clamp((w.driftAngle||w.tailSlip||0)*(w.drifting?.66:.45),-.78,.78);riderBank=lerp(riderBank,bank,.28);rider.rotateX(riderBank);
+    rider.rotateX(riderBank);rider.rotateZ(riderPitch);
     if(quality==='high'&&riderV3)riderV3.update({bank:riderBank,time,drifting:w.drifting,airborne:w.airborne,boosting:w.boosting,diving:w.diving});
     scarf.rotation.z=.14+Math.sin(time*8.8)*.09;scarf.rotation.y=Math.sin(time*7.4)*.13;
   }
@@ -593,15 +641,16 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   function newWormVisual(w,playerId){
     const base=tint(w,playerId), own=w.id===playerId;
     const ultra=quality==='ultra';
-    const mat=ultra?new THREE.MeshLambertMaterial({color:base}):new THREE.MeshStandardMaterial({color:base,roughness:.77,metalness:.07});
+    const mat=ultra?new THREE.MeshLambertMaterial({color:base}):new THREE.MeshStandardMaterial({color:base,roughness:SHELL_MATERIAL.segment.roughness,metalness:SHELL_MATERIAL.segment.metalness});
     const rimOptions={color:own?0x94b3a2:base.clone().multiplyScalar(.57),emissive:own?0x304438:0x1b1009,emissiveIntensity:own?.42:.16};
-    const rimMat=ultra?new THREE.MeshLambertMaterial(rimOptions):new THREE.MeshStandardMaterial({...rimOptions,roughness:.72,metalness:.13});
+    const rimMat=ultra?new THREE.MeshLambertMaterial(rimOptions):new THREE.MeshStandardMaterial({...rimOptions,roughness:SHELL_MATERIAL.rim.roughness,metalness:SHELL_MATERIAL.rim.metalness});
     const segs=new THREE.InstancedMesh(ultra?armorGeoLite:armorGeo,mat,maxSeg);
     segs.castShadow=true;segs.receiveShadow=true;segs.frustumCulled=false;scene.add(segs);
     const head=new THREE.Group(), shell=new THREE.Mesh(ultra?headGeoLite:headGeo,mat);
     shell.castShadow=true;shell.receiveShadow=true;head.add(shell);
     const rim=new THREE.Mesh(ultra?rimGeoLite:rimGeo,rimMat);rim.position.x=.77;head.add(rim);
-    const mouth=new THREE.Mesh(innerGeo,ultra?darkMouthUltra:darkMouth);mouth.position.x=.73;head.add(mouth);
+    const mouthMat=ultra?darkMouthUltra:darkMouth.clone();
+    const mouth=new THREE.Mesh(innerGeo,mouthMat);mouth.position.x=.73;head.add(mouth);
     const teeth=new THREE.InstancedMesh(toothGeo,toothMat,12);
     teeth.frustumCulled=false;head.add(teeth);
     const toothTransform=new THREE.Object3D();
@@ -629,13 +678,20 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     const labelMat=new THREE.SpriteMaterial({map:labelTex,transparent:true,depthWrite:false,opacity:.8});
     const label=new THREE.Sprite(labelMat);label.scale.set(3.0,.75,1);label.visible=false;scene.add(label);
     const labelData={label,labelTex,labelMat,labelCtx,labelText:''};
-    return {segs,head,shell,mat,rimMat,track,trackG,trackM,a,rim,teeth,base,own,marker,markerMat,tube,...labelData};
+    return {segs,head,shell,mat,rimMat,track,trackG,trackM,a,rim,teeth,mouth,mouthMat,mouthOpen:0,base,own,marker,markerMat,tube,bodyPool:{points:[],out:[]},...labelData};
   }
   const q=new THREE.Quaternion(), along=new THREE.Vector3(), m=new THREE.Matrix4(),
     scale=new THREE.Vector3(), pos=new THREE.Vector3();
-  function sampleBody(w,stepFactor=1){
+  // Pooled sampling (perf-budget.js): 19 worms x up to maxSeg points per
+  // frame used to allocate a fresh array + point objects every frame.
+  function sampleBody(w,stepFactor=1,pool=null){
     const src=w.body?.length?w.body:[{x:w.x,z:w.z,diveDepth:w.diveDepth||0}];
-    const out=[{x:w.x,z:w.z,diveDepth:w.diveDepth||0}];
+    const out=pool?pool.out:[];out.length=0;
+    const point=(x,z,diveDepth)=>{
+      if(pool){let p=pool.points[out.length];if(!p){p={x:0,z:0,diveDepth:0};pool.points[out.length]=p;}p.x=x;p.z=z;p.diveDepth=diveDepth;return p;}
+      return {x,z,diveDepth};
+    };
+    out.push(point(w.x,w.z,w.diveDepth||0));
     const step=Math.max(.74,(w.size||1)*.86)*stepFactor;
     let ax=w.x,az=w.z,ad=w.diveDepth||0,travel=0,next=step;
     for(let i=0;i<src.length&&out.length<maxSeg;i++){
@@ -643,17 +699,17 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       const dx=bx-ax,dz=bz-az,dist=Math.hypot(dx,dz);
       if(dist>.001){
         while(travel+dist>=next&&out.length<maxSeg){
-          const f=(next-travel)/dist;out.push({x:ax+dx*f,z:az+dz*f,diveDepth:lerp(ad,bd,f)});next+=step;
+          const f=(next-travel)/dist;out.push(point(ax+dx*f,az+dz*f,lerp(ad,bd,f)));next+=step;
         }
         travel+=dist;
       }ax=bx;az=bz;ad=bd;
     }
     if(out.length===1){
-      for(let i=1;i<=12;i++)out.push({x:w.x-Math.cos(w.angle||0)*step*i,z:w.z-Math.sin(w.angle||0)*step*i,diveDepth:w.diveDepth||0});
+      for(let i=1;i<=12;i++)out.push(point(w.x-Math.cos(w.angle||0)*step*i,w.z-Math.sin(w.angle||0)*step*i,w.diveDepth||0));
     }
     return out;
   }
-  function drawWorm(w,vis,time,player,eatRatio) {
+  function drawWorm(w,vis,time,player,eatRatio,dt=1/60,preyDistance=Infinity) {
     const distance=player?Math.hypot(w.x-player.x,w.z-player.z):0;
     const alive=w.alive!==false;
     const extent=Math.min(100,w.length||13);
@@ -669,7 +725,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     vis.segs.castShadow=visible&&!cheap&&!farBody;vis.shell.castShadow=visible&&!cheap&&!far;
     if(!visible){if(vis.own){rider.visible=false;riderLocated=false;}return;}
     const lod=ultra?(vis.own?.43:farBody?2.1:.88):farBody?(quality==='low'?.78:.62):(quality==='low'?.42:vis.own?.20:.28);
-    const body=sampleBody(w,lod), n=body.length, r=Math.max(.36,w.size||1);
+    const body=sampleBody(w,lod,vis.bodyPool), n=body.length, r=Math.max(.36,w.size||1);
     const jump=Math.max(0,w.jumpHeight||0), attack=(w.attackTime||0)>0, boost=!!w.boosting;
     const angle=Number.isFinite(w.angle)?w.angle:0;
     const hx=w.x,hz=w.z;
@@ -678,10 +734,16 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     vis.head.position.set(hx,headY,hz);
     along.set(Math.cos(angle),w.diveState==='entering'?-.34:w.diveState==='emerging'?.30:attack?.24:w.airborne?clamp((w.verticalSpeed||0)*.078,-.46,.62):clamp(w.terrainSlope||0,-.22,.22),Math.sin(angle)).normalize();
     vis.head.quaternion.setFromUnitVectors(X,along);vis.head.scale.setScalar(r);
-    // Opening widens on actual attack, closing when back under sand.
-    const mouthScale=attack?1.15:1;
-    vis.rim.scale.set(1,mouthScale,mouthScale);
-    vis.teeth.scale.set(1,mouthScale,mouthScale);
+    // Jaw parts while closing on prey, gapes on attack/airborne/emerging,
+    // seals under sand; smoothed in worm-shell.js, cavity glows with gape.
+    const mouthTarget=mouthOpenTarget({attack,airborne:!!w.airborne,diveState:w.diveState,diveDepth:w.diveDepth||0,size:r,preyDistance});
+    vis.mouthOpen=stepMouth(vis.mouthOpen||0,mouthTarget,dt);
+    const ms=mouthScale(vis.mouthOpen);
+    vis.rim.scale.set(1,ms,ms);
+    vis.teeth.scale.set(1,ms,ms);
+    vis.mouth.scale.set(1,ms,ms);
+    vis.mouth.position.x=.73-.18*vis.mouthOpen; // cavity deepens as it opens
+    if(vis.mouthMat.emissiveIntensity!==undefined)vis.mouthMat.emissiveIntensity=mouthGlow(vis.mouthOpen);
     if(quality==='high'){
       vis.rimMat.color.set(vis.own?0x765448:0x61483a);
       vis.rimMat.emissive.set(0x1b1009);
@@ -695,11 +757,14 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     const danger=player&&!vis.own&&w.mass>=player.mass*eatRatio;
     const edible=player&&!vis.own&&player.mass>=w.mass*eatRatio;
     const grace=vis.own&&w.invulnerable>0&&quality!=='high';
-    if(quality==='high'&&!vis.own&&(w.diveDepth||0)<r&&distance>6&&distance<43&&camFacing>0){
-      const line='MAW '+String(w.id).replace(/^ai-?/,'')+'  ·  '+Math.round((w.length||13)*5)+'m';
-      if(vis.labelText!==line){vis.labelText=line;const lc=vis.labelCtx;lc.clearRect(0,0,256,64);lc.fillStyle='rgba(34,22,15,.78)';lc.fillRect(12,9,232,46);lc.strokeStyle='rgba(228,192,137,.55)';lc.strokeRect(12,9,232,46);lc.font='bold 23px Arial';lc.textAlign='center';lc.textBaseline='middle';lc.fillStyle='#fff0d4';lc.fillText(line,128,32);vis.labelTex.needsUpdate=true;}
+    // Nameplates on every quality tier (task 15): an approaching rival reads
+    // by name + tone (danger red / edible gold) before its body fills view.
+    const plate=!vis.own?nameplatePlan({quality,distance,camFacing,danger,edible,diveDepth:w.diveDepth||0,size:r}):null;
+    if(plate?.visible){
+      const line=wormName(w.id)+'  ·  '+Math.round((w.length||13)*5)+'m';
+      const key=line+'|'+plate.tone;
+      if(vis.labelText!==key){vis.labelText=key;const lc=vis.labelCtx;lc.clearRect(0,0,256,64);lc.fillStyle=plate.tone==='danger'?'rgba(66,24,12,.82)':'rgba(34,22,15,.78)';lc.fillRect(12,9,232,46);lc.strokeStyle=plate.tone==='danger'?'rgba(215,110,70,.9)':plate.tone==='edible'?'rgba(245,199,116,.85)':'rgba(228,192,137,.55)';lc.strokeRect(12,9,232,46);lc.font='bold 23px Arial';lc.textAlign='center';lc.textBaseline='middle';lc.fillStyle=plate.tone==='danger'?'#ffb59a':'#fff0d4';lc.fillText(line,128,32);vis.labelTex.needsUpdate=true;}
       vis.label.position.set(hx,headY+r*1.35+.8,hz);vis.label.visible=true;
-      vis.labelDistance=distance;vis.labelDanger=!!danger;
     }
     if(quality!=='high'&&(grace||((danger||edible)&&relativeDistance<30))){
       vis.marker.visible=true;
@@ -749,39 +814,45 @@ export function createVisual(canvas,{riderBounce=1}={}) {
 
   // Energy deposits: luminous mineral shards plus faint sand-surface halos.
   const foodGeo=new THREE.OctahedronGeometry(1,0);
-  const foodMat=new THREE.MeshStandardMaterial({color:0xffffff,emissive:0xcb7429,emissiveIntensity:.45,roughness:.42,metalness:.22});
+  // Emissive-led so orbs stay readable on shadowed dune faces (spice-glow.js).
+  const foodMat=new THREE.MeshStandardMaterial({color:0xffffff,emissive:SPICE.emissive,emissiveIntensity:SPICE.emissiveIntensity,roughness:.35,metalness:0});
   const foodMatUltra=new THREE.MeshBasicMaterial({color:0xffffff});
   const FOOD_MAX=1250;
   const foodMesh=new THREE.InstancedMesh(foodGeo,foodMat,FOOD_MAX);
   foodMesh.frustumCulled=false;foodMesh.count=0;scene.add(foodMesh);
   const haloGeo=new THREE.RingGeometry(.67,1,16);haloGeo.rotateX(-Math.PI/2);
-  const haloMat=new THREE.MeshBasicMaterial({color:0xf0a84e,transparent:true,opacity:.37,depthWrite:false,side:THREE.DoubleSide});
+  const haloMat=new THREE.MeshBasicMaterial({color:SPICE.haloColor,transparent:true,opacity:SPICE.haloOpacity,depthWrite:false,side:THREE.DoubleSide});
   const halos=new THREE.InstancedMesh(haloGeo,haloMat,FOOD_MAX);halos.frustumCulled=false;halos.count=0;scene.add(halos);
-  const colorTemp=new THREE.Color();
+  const colorTemp=new THREE.Color(), foodKindCache=new Int8Array(FOOD_MAX).fill(-1);
   function drawFood(food,time,player) {
-    let i=0;
+    const halo=haloPlan(quality);
+    const range=quality==='ultra'?42:quality==='low'?54:90, range2=range*range;
+    let i=0,colorDirty=false;
     for(const f of food||[]){
       if(i>=FOOD_MAX)break;
       if(!Number.isFinite(f.x)||!Number.isFinite(f.z))continue;
       // Very far collectibles do not need their glow rendered.
-      if(player&&Math.hypot(f.x-player.x,f.z-player.z)>(quality==='ultra'?42:quality==='low'?54:90))continue;
-      const value=Number(f.value)||1,big=f.kind==='remains'||f.kind==='corpse'||value>1.4;
-      const size=clamp(.042+Math.sqrt(value)*.051,.07,.19);
+      if(player){const dx=f.x-player.x,dz=f.z-player.z;if(dx*dx+dz*dz>range2)continue;}
+      const big=f.kind==='crystal'||f.kind==='remains'||f.kind==='corpse';
       const phase=f.x*.81+f.z*.4;
-      pos.set(f.x,sandHeight(f.x,f.z)+size*.90+.08*Math.sin(time*2.6+phase),f.z);
+      const size=spiceSize(f.value,f.kind)*spicePulse(time,phase);
+      const ground=sandHeight(f.x,f.z);
+      pos.set(f.x,ground+size*.90+.08*Math.sin(time*2.6+phase),f.z);
       q.setFromAxisAngle(Y,time*.7+phase);scale.set(size*.83,size*.80,size*.83);
       m.compose(pos,q,scale);foodMesh.setMatrixAt(i,m);
-      colorTemp.set(big?0xffca7a:0xf7b657);
-      foodMesh.setColorAt(i,colorTemp);
-      if(quality!=='low'&&quality!=='ultra'){
-        pos.y=sandHeight(f.x,f.z)+.11;q.identity();scale.setScalar(size*1.75);
-        m.compose(pos,q,scale);halos.setMatrixAt(i,m);
-      }i++;
+      // Instance color only changes when the slot's kind flips; rewriting
+      // and re-uploading it every frame was pure waste.
+      const kind=big?1:0;
+      if(foodKindCache[i]!==kind){foodKindCache[i]=kind;colorTemp.set(big?SPICE.richColor:SPICE.coreColor);foodMesh.setColorAt(i,colorTemp);colorDirty=true;}
+      // Halo on every quality tier, smaller/fainter on low/ultra.
+      pos.y=ground+.11;q.identity();scale.setScalar(size*halo.scale);
+      m.compose(pos,q,scale);halos.setMatrixAt(i,m);
+      i++;
     }
-    foodMesh.count=i;halos.count=(quality==='low'||quality==='ultra')?0:i;halos.visible=quality!=='low'&&quality!=='ultra';
+    foodMesh.count=i;halos.count=i;halos.visible=halo.visible;haloMat.opacity=halo.opacity;
     foodMesh.instanceMatrix.needsUpdate=true;
     if(halos.visible)halos.instanceMatrix.needsUpdate=true;
-    if(foodMesh.instanceColor)foodMesh.instanceColor.needsUpdate=true;
+    if(colorDirty&&foodMesh.instanceColor)foodMesh.instanceColor.needsUpdate=true;
   }
 
   // A small GPU particle system. Billowing head/tail dust and event bursts are emitted from gameplay state.
@@ -805,7 +876,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   const dust=new THREE.Points(dustGeo,dustMat);dust.frustumCulled=false;scene.add(dust);
   const particles=Array.from({length:MAX_DUST},()=>({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,s:0,a:0}));
   let dustIndex=0,emissionRemainder=0;
-  function puff(x,z,y,strength,rad,axis,amount){
+  function puff(x,z,y,strength,rad,axis,amount,lifeScale=1){
     for(let i=0;i<amount;i++){
       let p=particles[dustIndex++%MAX_DUST],a=Math.random()*TAU,rr=Math.random()*rad;
       p.x=x+Math.cos(a)*rr;p.y=y+Math.random()*.14;p.z=z+Math.sin(a)*rr;
@@ -813,7 +884,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       p.vx=Math.cos(a)*v+Math.cos(axis)*strength*.4;
       p.vz=Math.sin(a)*v+Math.sin(axis)*strength*.4;
       p.vy=(.2+Math.random()*.7)*strength;
-      p.max=p.life=.45+Math.random()*.85+strength*.12;
+      p.max=p.life=(.45+Math.random()*.85+strength*.12)*lifeScale;
       p.s=rad*(.50+Math.random()*.85)+.25;p.a=.35+Math.random()*.18;
     }
   }
@@ -824,16 +895,20 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       emissionRemainder%=.035;
       const nearby=state.worms||[];
       for(const w of nearby){
-        if(w.alive===false||Math.hypot(w.x-(state.player?.x||0),w.z-(state.player?.z||0))>48)continue;
-        const boosting=!!w.boosting,r=w.size||1;
-        if(quality==='ultra'&&(w.id!==state.player?.id||(!boosting&&!w.drifting)))continue;
-        if(quality==='low'&&w.id!==state.player?.id&&!boosting)continue;
+        const dist=Math.hypot(w.x-(state.player?.x||0),w.z-(state.player?.z||0));
+        if(w.alive===false||!dustEmitterAllowed(quality,w,{isPlayer:w.id===state.player?.id,distance:dist}))continue;
+        const r=w.size||1;
         if((w.jumpHeight||0)<.25&&(w.diveDepth||0)<r*.9){
           const a=w.angle||0;
+          // Same dust plan as the high path (dust-emission.js), thinned by
+          // quality but never zero: rear-outside bias, speed x turn load.
+          const plan=dustPlan(w,quality);
           for(let side of [-1,1]){
-            const x=w.x-Math.cos(a)*r*.45+Math.cos(a+side*Math.PI/2)*r*.8;
-            const z=w.z-Math.sin(a)*r*.45+Math.sin(a+side*Math.PI/2)*r*.8;
-            puff(x,z,sandHeight(x,z)+.12,boosting?2.6:1.35,r*.55,a+side*Math.PI/1.8,quality==='ultra'?1:boosting?4:2);
+            const count=side===plan.outerSide?plan.outerPuffs:plan.innerPuffs;
+            if(count<=0)continue;
+            const x=w.x-Math.cos(a)*r*plan.rearOffset+Math.cos(a+side*Math.PI/2)*r*.8;
+            const z=w.z-Math.sin(a)*r*plan.rearOffset+Math.sin(a+side*Math.PI/2)*r*.8;
+            puff(x,z,sandHeight(x,z)+.12,plan.strength*1.1,r*.55*plan.radiusScale,a+side*Math.PI/1.8,count*2,plan.lifeScale);
           }
         }
       }
@@ -844,8 +919,9 @@ export function createVisual(canvas,{riderBounce=1}={}) {
         if(!Number.isFinite(e.x)||!Number.isFinite(e.z))continue;
         if(['eat','death','jump','dive-enter','dive-surface'].includes(e.type)){
           const nibble=e.type==='eat'&&e.kind!=='worm';
+          const burst=nibble?pickupBurst(e.value,e.kind):null;
           puff(e.x,e.z,sandHeight(e.x,e.z)+.15,
-            nibble?.65:e.type==='death'?4:e.type==='jump'?3.5:2.1,nibble?.65:e.type==='death'?2.8:1.1,0,nibble?5:e.type==='death'?45:e.type==='jump'?30:15);
+            burst?burst.strength:e.type==='death'?4:e.type==='jump'?3.5:2.1,burst?burst.radius:e.type==='death'?2.8:1.1,0,burst?burst.count:e.type==='death'?45:e.type==='jump'?30:15);
         }
       }
     }
@@ -856,9 +932,9 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=p.vy*dt;
       p.vx*=Math.exp(-1.8*dt);p.vz*=Math.exp(-1.8*dt);p.vy*=Math.exp(-2.2*dt);
       const fade=p.life/p.max;
-      if((quality==='ultra'&&k>=35)||(quality==='low'&&k>=120))continue;
+      if(k>=signaturePlan(quality).dust.drawCap)continue;
       dp[k*3]=p.x;dp[k*3+1]=p.y;dp[k*3+2]=p.z;
-      da[k]=p.a*Math.sin(Math.PI*clamp(fade,0,1))*.85;
+      da[k]=p.a*dustAlpha(fade)*.85;
       ds[k]=p.s*(1+1.8*(1-fade));k++;
     }
     dustGeo.setDrawRange(0,k);
@@ -866,16 +942,19 @@ export function createVisual(canvas,{riderBounce=1}={}) {
   }
 
   let heading=0,cameraReady=false,cameraRange=1.0, elapsed=0, shake=0,viewMode='cinematic';
+  // Orbit/zoom input + smoothed roll (camera-motion.js). Orbit is a
+  // temporary look-around offset that eases back behind the worm.
+  let orbitYaw=0,orbitTarget=0,orbitReleased=true,camZoom=1,zoomTarget=1,camRoll=0,headingRate=0;
   const camAnchor=new THREE.Vector3(),camLook=new THREE.Vector3(),idealCam=new THREE.Vector3(),idealLook=new THREE.Vector3();
-  let width=0,height=0,lastP={x:1e6,z:1e6},lastShakeEvents=null;
+  let width=0,height=0,lastP={x:1e6,z:1e6},lastShakeEvents=null,dprScale=1;
   function resize(){
     const w=Math.max(1,Math.floor(canvas.clientWidth||window.innerWidth||640));
     const h=Math.max(1,Math.floor(canvas.clientHeight||window.innerHeight||480));
     if(w===width&&h===height)return;
     width=w;height=h;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,quality==='ultra'?.5:quality==='low'?.85:quality==='medium'?(MOBILE?1.25:1.35):MOBILE?1.5:1.85));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,quality==='ultra'?.5:quality==='low'?.85:quality==='medium'?(MOBILE?1.25:1.35):MOBILE?1.5:1.85)*dprScale);
     renderer.setSize(w,h,false);camera.aspect=w/h;
-    camera.fov=viewMode==='high'?(w/h<.95?61:55):(w/h<.95?64:58); camera.updateProjectionMatrix();
+    camera.fov=viewMode==='high'?(w/h<.95?61:55):cinematicFov(w/h<.95); camera.updateProjectionMatrix();
     dustMat.uniforms.uPixelHeight.value=h*renderer.getPixelRatio()*.85;
   }
   function updateCamera(player,dt,events){
@@ -883,26 +962,33 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     if(!cameraReady){
       heading=player.angle||0;camAnchor.set(player.x,0,player.z);cameraRange=clamp(player.size||1,1,4.5);cameraReady=true;
     }
-    heading+=angDelta(heading,(player.angle||0)+clamp(player.driftAngle||0,-.8,.8)*.28)*damp(dt,3.2);
+    const prevHeading=heading;
+    heading=stepHeading(heading,(player.angle||0)+clamp(player.driftAngle||0,-.8,.8)*.28,dt);
+    headingRate=dt>0?lerp(headingRate,angDelta(prevHeading,heading)/dt,damp(dt,5)):headingRate;
+    orbitYaw=stepOrbit(orbitYaw,orbitTarget,dt,orbitReleased);
+    camZoom=stepZoom(camZoom,zoomTarget,dt);
+    camRoll=viewMode==='high'?0:stepRoll(camRoll,player.driftAngle||0,headingRate,dt);
     cameraRange=lerp(cameraRange,clamp(player.size||1,1,4.8),damp(dt,2.1));
     camAnchor.x=lerp(camAnchor.x,player.x,damp(dt,8.5));camAnchor.z=lerp(camAnchor.z,player.z,damp(dt,8.5));
-    const fx=Math.cos(heading),fz=Math.sin(heading), portrait=width<height;
+    const camHeading=heading+orbitYaw;
+    const fx=Math.cos(camHeading),fz=Math.sin(camHeading), portrait=width<height;
     const range=cameraRange,speed=Math.max(0,player.speed||0),drift=clamp(player.driftAngle||0,-1,1);
-    // Match the close behind-rider composition: camera follows the rider's actual point
-    // rather than orbiting the worm head from far away. Rider scale stays human.
-    const follow=Math.max(2.26,2.34+Math.min(.28,Math.max(0,speed-12)*.017));
+    // Pulled-back, raised composition (camera-framing.js): the worm's back
+    // fills the foreground and the rider is a small figure on top of it,
+    // instead of the rider filling ~40% of the screen and hiding the worm.
+    const follow=cinematicFollow({portrait,speed});
     const rideBack=Math.max(1.25,range*1.6);
-    const back=rideBack+follow*(portrait?1.17:1);
+    const back=rideBack+follow;
     const rx=riderLocated?rider.position.x:camAnchor.x-fx*rideBack,rz=riderLocated?rider.position.z:camAnchor.z-fz*rideBack;
     const surfaceY=sandHeight(rx,rz);
     const rideY=riderLocated?rider.position.y:surfaceY+range*1.01+(player.jumpHeight||0)*.88;
     // Chase the traveling sand disturbance from above. Blend by actual depth
     // to keep the action in frame as rider follows the head underground.
     const diveCam=clamp(Math.max((player.diveProgress||0)*.85,riderDiveDepth/Math.max(2.8,range*2+2.8)),0,1);
-    const followDive=follow+4.2*diveCam;
+    const followDive=clampFollowDistance((follow+4.2*diveCam)*camZoom,range);
     const side=drift*.62;
-    idealCam.set(rx-fx*followDive*(portrait?1.17:1)-fz*side,lerp(rideY+1.62,surfaceY+range*.85+4.1,diveCam),rz-fz*followDive*(portrait?1.17:1)+fx*side);
-    idealCam.y=Math.max(idealCam.y,sandHeight(idealCam.x,idealCam.z)+1.35);
+    idealCam.set(rx-fx*followDive-fz*side,lerp(rideY+CAMERA_HEIGHT_OFFSET,surfaceY+range*.85+4.1,diveCam),rz-fz*followDive+fx*side);
+    idealCam.y=Math.max(idealCam.y,sandHeight(idealCam.x,idealCam.z)+GROUND_CLEARANCE);
     const ahead=12,lx=camAnchor.x+fx*ahead,lz=camAnchor.z+fz*ahead;
     idealLook.set(lerp(lx,player.x+fx*1.7,diveCam),lerp(idealCam.y-(back+ahead)*.22+clamp((player.terrainSlope||0)*1.4,-.6,.6),sandHeight(player.x+fx*1.7,player.z+fz*1.7)+.25,diveCam),lerp(lz,player.z+fz*1.7,diveCam));
     if(viewMode==='high'){
@@ -921,34 +1007,14 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       // Only yaw retains damped inertia; the image never drifts meters behind the worm.
       camera.position.copy(idealCam);camLook.copy(idealLook);
     }else{camera.position.lerp(idealCam,damp(dt,8.5));camLook.lerp(idealLook,damp(dt,8.5));}
-    camera.position.y=Math.max(camera.position.y,sandHeight(camera.position.x,camera.position.z)+1.22);
+    camera.position.y=Math.max(camera.position.y,sandHeight(camera.position.x,camera.position.z)+GROUND_CLEARANCE);
     if(shake>0.003){camera.position.y+=Math.sin(elapsed*57)*shake;camera.position.x+=Math.cos(elapsed*41)*shake*.35;}
-    camera.lookAt(camLook);camera.rotateZ(viewMode==='high'?0:clamp(-(player.driftAngle||0)*.15,-.15,.15));sky.position.copy(camera.position);
+    camera.lookAt(camLook);camera.rotateZ(camRoll);sky.position.copy(camera.position);
     if(Math.hypot(player.x-lastP.x,player.z-lastP.z)>(quality==='high'?.08:1.5)){
       lastP={x:player.x,z:player.z};
       if(quality==='high')centerSunShadow(sun,player.x,0,player.z);
       else {sun.target.position.set(player.x,0,player.z);sun.position.set(player.x-35,16,player.z+34);sun.target.updateMatrixWorld();}
     }
-  }
-  // Resolve tag collisions in screen coordinates using this frame's actual
-  // camera, including cinematic drift roll and portrait/high-view projection.
-  let priorLabels=new Set(),labelLayout={candidates:0,visible:0,suppressed:0,width:0,height:0,labels:[]};
-  const labelViewPosition=new THREE.Vector3();
-  function layoutWormLabels(){
-    const candidates=[];
-    camera.updateMatrixWorld(true);
-    for(const [id,vis] of wormVisuals){
-      if(!vis.label.visible)continue;
-      vis.label.visible=false;
-      labelViewPosition.copy(vis.label.position).applyMatrix4(camera.matrixWorldInverse);
-      const bounds=billboardBounds(labelViewPosition,vis.label.scale.x,vis.label.scale.y,camera.projectionMatrix.elements,width,height,camera.near,camera.far);
-      candidates.push({id,bounds,distance:vis.labelDistance,danger:vis.labelDanger});
-    }
-    const accepted=selectVisibleLabels(candidates,width,height,{previous:priorLabels});
-    priorLabels=new Set(accepted.map(c=>c.id));
-    for(const c of accepted)wormVisuals.get(c.id).label.visible=true;
-    labelLayout={candidates:candidates.length,visible:accepted.length,suppressed:candidates.length-accepted.length,width,height,
-      labels:accepted.map(({id,bounds,distance,danger})=>({id,bounds,distance,danger}))};
   }
   function getVisualMetrics(){
     // Computed only when the debug/QA snapshot asks, never in the render loop.
@@ -960,7 +1026,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       riderScreen={head,feet,height:Math.abs(feet.y-head.y),left:project(.18,.67,-.51),right:project(.18,.67,.51)};
     }
     let trailSamples=0;for(let i=0;i<traceCount;i++)if(traceB[i]>-1000)trailSamples++;
-    return {viewMode,quality,labelLayout,riderScreen,riderDiveDepth,riderVisible:rider.visible,riderY:rider.position.y,riderSurfaceY,cameraGroundClearance:camera.position.y-sandHeight(camera.position.x,camera.position.z),diveWakeSamples,trailSamples,desertV3:desertV3?.metrics?.()??null,cinematicLighting:quality==='high'?cinematicLighting.metrics():null,riderDetail:riderV3?.getRiderMetrics?.()??null,wormDetail:wormsV3.get('player')?.metrics?.()??null,wormCount:wormsV3.size,cameraPose:{position:camera.position.toArray(),fov:camera.fov,heading},tubeCount:[...wormVisuals.values()].filter(v=>v.tube?.mesh.visible).length};
+    return {viewMode,quality,riderScreen,riderDiveDepth,riderVisible:rider.visible,riderY:rider.position.y,riderSurfaceY,cameraGroundClearance:camera.position.y-sandHeight(camera.position.x,camera.position.z),diveWakeSamples,trailSamples,desertV3:desertV3?.metrics?.()??null,cinematicLighting:quality==='high'?cinematicLighting.metrics():null,riderDetail:riderV3?.getRiderMetrics?.()??null,wormDetail:wormsV3.get('player')?.metrics?.()??null,wormCount:wormsV3.size,cameraPose:{position:camera.position.toArray(),fov:camera.fov,heading},tubeCount:[...wormVisuals.values()].filter(v=>v.tube?.mesh.visible).length};
   }
   function setViewMode(mode){const next=mode==='high'?'high':'cinematic';if(next===viewMode)return viewMode;viewMode=next;cameraReady=false;camera.position.set(0,0,0);camLook.set(0,0,0);width=height=0;resize();return viewMode;}
   function setQuality(q){
@@ -971,8 +1037,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     renderer.shadowMap.enabled=quality!=='low'&&quality!=='ultra';
     applyCinemaPreset();lastP={x:1e6,z:1e6};
     sky.visible=quality!=='ultra';foodMesh.material=quality==='ultra'?foodMatUltra:foodMat;
-    if(quality==='ultra'){for(const p of particles)p.life=0;dust.visible=false;}
-    dustMat.uniforms.uMaxPoint.value=quality==='ultra'?15:quality==='low'?26:64;
+    dustMat.uniforms.uMaxPoint.value=signaturePlan(quality).dust.pointSize;
     width=0;height=0;resize();
   }
   function render(state,dt=1/60,drawFrame=true){
@@ -987,12 +1052,15 @@ export function createVisual(canvas,{riderBounce=1}={}) {
       const id=w.id;aliveIds.add(id);
       let a=wormVisuals.get(id);
       if(!a){a=newWormVisual(w,player?.id);wormVisuals.set(id,a);}
-      drawWorm(w,a,elapsed,player,state.config?.eatRatio||1.18);
+      // Nearest edible worm drives the approach gape (worm-shell.js).
+      let preyDistance2=Infinity;const eatRatio=state.config?.eatRatio||1.18;
+      for(const o of state.worms||[]){if(o!==w&&o.alive!==false&&w.mass>=o.mass*eatRatio){const dx=o.x-w.x,dz=o.z-w.z,d2=dx*dx+dz*dz;if(d2<preyDistance2)preyDistance2=d2;}}
+      const preyDistance=Math.sqrt(preyDistance2);
+      drawWorm(w,a,elapsed,player,eatRatio,dt,preyDistance);
       if(quality==='high' && a.head.visible){
         let fine=wormsV3.get(id);
         if(!fine){fine=createWormV3(w,{quality,own:w.id===player?.id});wormsV3.set(id,fine);scene.add(fine.group);}
         fine.group.visible=true;fine.update(w,sandHeight,dt);
-        if(a.own&&rider.visible&&riderV3)riderV3.anchorToWorm(fine.mesh);
         if(fine.mesh?.material)a.shell.material=fine.mesh.material;a.shell.geometry=headGeoV3;
         if(a.tube)a.tube.mesh.visible=false;a.segs.visible=false;
       }else if(wormsV3.has(id))wormsV3.get(id).group.visible=false;
@@ -1001,7 +1069,7 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     }
     for(const [id,a] of wormVisuals){
       if(!aliveIds.has(id)){
-        scene.remove(a.head,a.segs,a.track,a.marker,a.label);a.labelMat.dispose();a.labelTex.dispose();if(a.tube){scene.remove(a.tube.mesh);a.tube.g.dispose();a.tube.material.dispose();}a.segs.dispose();a.teeth.dispose();a.trackG.dispose();a.trackM.dispose();a.mat.dispose();a.rimMat.dispose();a.markerMat.dispose();wormVisuals.delete(id);
+        scene.remove(a.head,a.segs,a.track,a.marker,a.label);a.labelMat.dispose();a.labelTex.dispose();if(a.tube){scene.remove(a.tube.mesh);a.tube.g.dispose();a.tube.material.dispose();}a.segs.dispose();a.teeth.dispose();a.trackG.dispose();a.trackM.dispose();a.mat.dispose();a.rimMat.dispose();a.markerMat.dispose();if(a.mouthMat&&a.mouthMat!==darkMouthUltra)a.mouthMat.dispose();wormVisuals.delete(id);
       }
     }
     for(const [id,v] of wormsV3){if(!aliveIds.has(id)){scene.remove(v.group);v.dispose?.();wormsV3.delete(id);}}
@@ -1010,7 +1078,6 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     updateTraces(state,elapsed);
     if(quality!=='high')updateDust(state,dt);
     updateCamera(player,dt,state.events);
-    layoutWormLabels();
     if(quality==='high'){
       if(!desertV3){desertV3=createDesertV3({scene,worldSize:state.worldSize||192,terrainHeight:sandHeight});if(!desertV3.group.parent)scene.add(desertV3.group);}
       terrain.visible=false;traceMesh.visible=false;dust.visible=false;
@@ -1023,11 +1090,12 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     if(drawFrame)renderer.render(scene,camera);
   }
   function clearWormVisuals(){
-    for(const [id,a] of wormVisuals){scene.remove(a.head,a.segs,a.track,a.marker,a.label);a.labelMat.dispose();a.labelTex.dispose();if(a.tube){scene.remove(a.tube.mesh);a.tube.g.dispose();a.tube.material.dispose();}a.segs.dispose();a.teeth.dispose();a.mat.dispose();a.rimMat.dispose();a.trackG.dispose();a.trackM.dispose();a.markerMat.dispose();}
-    wormVisuals.clear();priorLabels.clear();
+    for(const [id,a] of wormVisuals){scene.remove(a.head,a.segs,a.track,a.marker,a.label);a.labelMat.dispose();a.labelTex.dispose();if(a.tube){scene.remove(a.tube.mesh);a.tube.g.dispose();a.tube.material.dispose();}a.segs.dispose();a.teeth.dispose();a.mat.dispose();a.rimMat.dispose();a.trackG.dispose();a.trackM.dispose();a.markerMat.dispose();if(a.mouthMat&&a.mouthMat!==darkMouthUltra)a.mouthMat.dispose();}
+    wormVisuals.clear();
   }
   function reset(){
-    rider.visible=false;riderBank=0;riderDiveDepth=0;riderSurfaceY=0;riderLocated=false;clearV3Worms();clearV3Desert();clearTraces();cameraReady=false;heading=0;cameraRange=1;camera.position.set(0,0,0);camLook.set(0,0,0);camAnchor.set(0,0,0);shake=0;elapsed=0;lastEventsRef=null;lastShakeEvents=null;
+    rider.visible=false;riderBank=0;riderPitch=0;lastRiderTime=null;riderDiveDepth=0;riderSurfaceY=0;riderLocated=false;clearV3Worms();clearV3Desert();clearTraces();cameraReady=false;heading=0;cameraRange=1;camera.position.set(0,0,0);camLook.set(0,0,0);camAnchor.set(0,0,0);shake=0;elapsed=0;lastEventsRef=null;lastShakeEvents=null;
+    orbitYaw=0;orbitTarget=0;orbitReleased=true;camZoom=1;zoomTarget=1;camRoll=0;headingRate=0;
     lastP={x:1e6,z:1e6};dustIndex=0;emissionRemainder=0;wakeMesh.visible=false;diveWakeSamples=0;
     for(const p of particles)p.life=0;
     dustGeo.setDrawRange(0,0);
@@ -1041,6 +1109,20 @@ export function createVisual(canvas,{riderBounce=1}={}) {
     for(const x of[darkMouth,darkMouthUltra,toothMat,foodMat,foodMatUltra,haloMat,rockMat,rockMatUltra,dustMat,sandMaterial,lowSandMaterial,ultraSandMaterial,border?.material,sky.material])x?.dispose();
     cinematicLighting.dispose();renderer.dispose();
   }
+  // Orbit/zoom input from UI: drag deltas accumulate into a clamped
+  // look-around offset; releasing eases it back behind the worm.
+  function adjustCamera({orbitDelta=0,orbitEnd=false,zoomFactor=1}={}){
+    if(orbitDelta){orbitReleased=false;orbitTarget=clampOrbit(orbitTarget+orbitDelta);}
+    if(orbitEnd)orbitReleased=true;
+    if(zoomFactor&&zoomFactor!==1)zoomTarget=clampZoom(zoomTarget*zoomFactor);
+  }
+  // Dynamic resolution (perf-budget.js): main loop steps this down when
+  // frames run over budget and back up when there is headroom, before
+  // any quality tier (and its effects) is dropped.
+  function setPixelRatioScale(scale){
+    if(!Number.isFinite(scale)||scale===dprScale)return dprScale;
+    dprScale=scale;width=0;height=0;resize();return dprScale;
+  }
   resize();
-  return {resize,render,dispose,reset,setViewMode,getVisualMetrics,getViewMode:()=>viewMode,getCamera:()=>camera,cameraHeading:()=>heading,setQuality,renderer,scene};
+  return {resize,render,dispose,reset,setViewMode,getVisualMetrics,getViewMode:()=>viewMode,getCamera:()=>camera,cameraHeading:()=>heading,adjustCamera,setQuality,setPixelRatioScale,renderer,scene};
 }

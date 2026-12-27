@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {dustPlan,dustAlpha} from './dust-emission.js';
+import {TRACE_FADE_START,TRACE_LIFE,traceDecayFactor} from './trail-groove.js';
+import {RIPPLE,HEIGHT_TINT} from './dune-detail.js';
+import {GRADE,glslVec3} from './color-grade.js';
+import {ATLAS_UPLOAD_INTERVAL_S,DUST_BILLBOARD_POOL,DUST_SPRAY_POOL,GROOVE_SCAN_INTERVAL_S,grooveScanChunk} from './perf-budget.js';
 
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const lerp=(a,b,t)=>a+(b-a)*t;
@@ -85,14 +90,14 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
         const tx=loader.load(assetURLs[key],loaded=>{
           if(disposed){loaded.dispose();return;}
           loaded.wrapS=loaded.wrapT=THREE.RepeatWrapping;
-          const repeat=(worldSize+230)/19;
+          const repeat=(worldSize+230)/RIPPLE.high.tileUnits;
           loaded.repeat.set(repeat,repeat);loaded.rotation=.22;loaded.center.set(.5,.5);
           loaded.colorSpace=key==='map'?THREE.SRGBColorSpace:THREE.NoColorSpace;
           loaded.minFilter=THREE.LinearMipmapLinearFilter;loaded.magFilter=THREE.LinearFilter;
           loaded.generateMipmaps=true;loaded.anisotropy=8;loaded.needsUpdate=true;
           terrainMaterial[key]=loaded;
           if(key==='map')terrainMaterial.color.set(0xfff3df);
-          if(key==='normalMap')terrainMaterial.normalScale.set(.30,.30);
+          if(key==='normalMap')terrainMaterial.normalScale.set(RIPPLE.high.normalScale,RIPPLE.high.normalScale);
           terrainMaterial.needsUpdate=true;assetMapsLoaded++;
         },undefined,()=>{/* Procedural fallback on failed read */});
         loadedTextures.push(tx);
@@ -113,16 +118,21 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
       .replace('#include <color_fragment>',`#include <color_fragment>
         vec2 p=vDesertP.xz;
         float broad=fb(p*.028),mottle=fb(p*.095+vec2(8.,-7.));
-        float nearFade=1.-smoothstep(24.,88.,length(cameraPosition-vDesertP));
-        // Broad, irregular wind belts complement the filtered real normal map.
+        float nearFade=1.-smoothstep(${RIPPLE.high.fadeNear.toFixed(1)},${RIPPLE.high.fadeFar.toFixed(1)},length(cameraPosition-vDesertP));
+        // Wind-ripple layer (dune-detail.js): ~2.4-unit wavelength crests with
+        // darker troughs, complementing the filtered real normal map.
         // No high-frequency hash/screen derivatives: remove the R1 dot-grid.
         vec2 q=p+vec2(fb(p*.025+7.1),fb(p*.032-4.7))*19.;
-        float phase=dot(q,vec2(-.638,.77))*1.64+fb(q*.093)*7.6;
+        float phase=dot(q,vec2(-.638,.77))*${RIPPLE.high.freq.toFixed(2)}+fb(q*.093)*7.6;
         float wave=.5+.5*sin(phase);
         float footprint=fwidth(phase);
-        float crest=(smoothstep(.32,.88,wave)-.48)*(1.-smoothstep(.42,1.65,footprint))*nearFade;
+        float aa=1.-smoothstep(.42,1.65,footprint);
+        float crest=(smoothstep(.32,.88,wave)-.48)*aa*nearFade;
+        float trough=pow(.5+.5*sin(phase+3.14159),3.)*aa*nearFade;
         float macro=1.10+.20*broad+.065*mottle;
-        diffuseColor.rgb*=macro+crest*.062;
+        // Height tint separates crest lines from troughs at distance.
+        float heightT=clamp((vDesertP.y-(${HEIGHT_TINT.lowY.toFixed(1)}))/(${(HEIGHT_TINT.highY-HEIGHT_TINT.lowY).toFixed(1)}),0.,1.);
+        diffuseColor.rgb*=(macro+crest*${RIPPLE.high.crestAmp.toFixed(3)}-trough*${RIPPLE.high.valleyAmp.toFixed(3)})*(1.+(heightT-.5)*${(2*HEIGHT_TINT.strength).toFixed(3)});
         diffuseColor.rgb*=mix(vec3(.98,.95,.91),vec3(1.13,1.06,.96),broad);
         vec4 tr=traceAt(p);float cut=tr.g;float edge=tr.r;
         float choppy=fb(p*.83),loose=fb(p*.19+3.7);
@@ -138,7 +148,7 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=mix(roughnessFactor,.94,.85);')
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular*=.64;');
   };
-  terrainMaterial.customProgramCacheKey=()=> 'sand-v6-physical-submerged-wake';
+  terrainMaterial.customProgramCacheKey=()=> 'sand-v6-physical-submerged-wake-dunedetail';
   const extent=worldSize+230,N=512;
   const geometry=new THREE.PlaneGeometry(extent,extent,N,N);geometry.rotateX(-Math.PI/2);
   const pos=geometry.attributes.position;
@@ -184,6 +194,18 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
   // once, irrespective of the route's sample count. It prevents per-stamp caps,
   // repeated shoulder embossing and tooth-like intersections.
   const field=new Float32Array(trackN*trackN);field.fill(Infinity);
+  // Groove age per texel (trail-groove.js): trenches (RGB) and submerged
+  // wake (A) age independently, stay legible TRACE_FADE_START seconds, then
+  // fade to nothing by TRACE_LIFE instead of accumulating forever.
+  const stampTime=new Float32Array(trackN*trackN).fill(-Infinity);
+  const wakeTime=new Float32Array(trackN*trackN).fill(-Infinity);
+  const stampFadeAge=new Float32Array(trackN*trackN); // age at last decay pass
+  const wakeFadeAge=new Float32Array(trackN*trackN);
+  let grooveTexels=0,fadedTexels=0,grooveNow=0;
+  // Chunked decay pass + throttled atlas upload (perf-budget.js): the
+  // 590k-texel scan is spread over frames and the 2.4 MB texture is
+  // re-uploaded at most ~10x/s instead of on every 32 ms stamp tick.
+  let decayCursor=-1,decayPassNow=0,lastDecayStart=-Infinity,trackUploadClock=0;
   const smooth=(a,b,v)=>{const t=clamp((v-a)/(b-a),0,1);return t*t*(3-2*t);};
   function stamp(x0,z0,x1,z1,r0,r1){
     const dx=x1-x0,dz=z1-z0,L=Math.hypot(dx,dz);if(L<.005)return;
@@ -196,7 +218,8 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
         const x=(ix+.5)/inv-half,t=clamp(((x-x0)*dx+(z-z0)*dz)/(L*L),0,1);
         const d=Math.hypot(x-x0-dx*t,z-z0-dz*t)/lerp(r0,r1,t),i=iz*trackN+ix,k=i*4;
         if(d>1.82||d>=field[i])continue;
-        field[i]=d;
+        if(field[i]===Infinity)grooveTexels++;
+        field[i]=d;stampTime[i]=grooveNow;stampFadeAge[i]=0;
         const cut=1-smooth(.36,1.06,d);
         const berm=.86*smooth(.82,1.17,d)*(1-smooth(1.17,1.77,d));
         const scrapes=.43*smooth(.56,.77,d)*(1-smooth(.77,1.,d));
@@ -223,11 +246,54 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
         const d=Math.hypot(x-x0-dx*t,z-z0-dz*t)/lerp(r0,r1,t);
         if(d>1.65)continue;
         const ridge=(1-smooth(.06,.92,d))*.78+.29*smooth(.73,1.08,d)*(1-smooth(1.08,1.65,d));
-        const k=(iz*trackN+ix)*4+3,v=Math.round(ridge*255);
-        if(v>bytes[k]){bytes[k]=v;changed=true;}
+        const i=iz*trackN+ix,k=i*4+3,v=Math.round(ridge*255);
+        if(v>bytes[k]){bytes[k]=v;wakeTime[i]=grooveNow;wakeFadeAge[i]=0;changed=true;}
       }
     }
     if(changed){wakeStamps++;trackDirty=true;}
+  }
+  // Once a second, scale aged texels toward zero and retire expired ones.
+  // Fresh crossings re-stamp (closer distance field wins) and reset their
+  // age, so the darkest centre of a crossing stays legible longest.
+  function decayGrooves(now){
+    // A pass left unfinished by a long stall (tab hidden, time jump)
+    // finishes synchronously at the new time: correctness over hitch,
+    // and only ever after a stall, never in steady play.
+    let overdue=false;
+    if(decayCursor<0){
+      if(now-lastDecayStart<GROOVE_SCAN_INTERVAL_S)return;
+      overdue=Number.isFinite(lastDecayStart)&&now-lastDecayStart>2*GROOVE_SCAN_INTERVAL_S;
+      lastDecayStart=now;decayPassNow=now;decayCursor=0;
+    }else if(now-decayPassNow>GROOVE_SCAN_INTERVAL_S){decayPassNow=now;overdue=true;}
+    const end=overdue?field.length:Math.min(field.length,decayCursor+grooveScanChunk(field.length));
+    for(let i=decayCursor;i<end;i++){
+      const k=i*4;
+      if(field[i]!==Infinity){
+        const age=decayPassNow-stampTime[i];
+        if(age>TRACE_FADE_START){
+          if(age>=TRACE_LIFE){
+            bytes[k]=bytes[k+1]=bytes[k+2]=0;field[i]=Infinity;stampTime[i]=-Infinity;
+            grooveTexels--;fadedTexels++;trackDirty=true;
+          }else{
+            const f=traceDecayFactor(stampFadeAge[i],age);
+            if(f<1){bytes[k]=Math.round(bytes[k]*f);bytes[k+1]=Math.round(bytes[k+1]*f);bytes[k+2]=Math.round(bytes[k+2]*f);trackDirty=true;}
+            stampFadeAge[i]=age;
+          }
+        }
+      }
+      if(bytes[k+3]>0){
+        const age=decayPassNow-wakeTime[i];
+        if(age>TRACE_FADE_START){
+          if(age>=TRACE_LIFE){bytes[k+3]=0;wakeTime[i]=-Infinity;trackDirty=true;}
+          else{
+            const f=traceDecayFactor(wakeFadeAge[i],age);
+            if(f<1){bytes[k+3]=Math.round(bytes[k+3]*f);trackDirty=true;}
+            wakeFadeAge[i]=age;
+          }
+        }
+      }
+    }
+    decayCursor=end>=field.length?-1:end;
   }
   function stroke(previous,current,stampFn=stamp){
     // Midpoint quadratic arc, with blended radius and subdivisions bounded by
@@ -249,7 +315,7 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
   }
   // Soft, irregular camera-facing billboards, larger than hardware point-sprite caps.
   // Genuine volume comes from sorted translucent layers and varying ground contact.
-  const P=520,particles=Array.from({length:P},()=>({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,r:0,k:0,seed:0}));
+  const P=DUST_BILLBOARD_POOL,particles=Array.from({length:P},()=>({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,r:0,k:0,seed:0}));
   let head=0,emitClock=0,lastElapsed=-1;
   let lastBurstTime=-1;
   const random=rng(310473);
@@ -274,7 +340,7 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
         vec3 shadow=vec3(.115,.075,.044),sun=vec3(.54,.37,.20);
         vec3 color=mix(shadow,sun,light);
         float fog=1.-exp(-vDepth*vDepth*.000075);
-        color=mix(color,vec3(.43,.34,.24),fog*.72);
+        color=mix(color,${glslVec3(GRADE.dustFog)},fog*.72);
         float nearCamera=smoothstep(3.2,8.2,vDepth);
         gl_FragColor=vec4(color,vAlpha*density*nearCamera);
         #include <tonemapping_fragment>
@@ -282,27 +348,29 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
       }`});
   const cloud=new THREE.Mesh(cloudGeo,cloudMat);cloud.frustumCulled=false;cloud.renderOrder=12;cloud.name='v3-sand-dust-volume';group.add(cloud);
   // Feather-light drifting grains interlock with each billowing volume.
-  const SPRAY_N=420,grainN=P*2+SPRAY_N;
+  const SPRAY_N=DUST_SPRAY_POOL,grainN=P*2+SPRAY_N;
   const grainPos=new Float32Array(grainN*3),grainAlpha=new Float32Array(grainN);
   const sprayPool=Array.from({length:SPRAY_N},()=>({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,brightness:0}));
   let sprayHead=0,activeSpray=0;
+  const alivePool=[]; // reused every frame; no per-frame array allocation
   const grainGeo=new THREE.BufferGeometry();grainGeo.setAttribute('position',new THREE.BufferAttribute(grainPos,3).setUsage(THREE.DynamicDrawUsage));grainGeo.setAttribute('aOpacity',new THREE.BufferAttribute(grainAlpha,1).setUsage(THREE.DynamicDrawUsage));grainGeo.setDrawRange(0,0);
   const grainMat=new THREE.ShaderMaterial({transparent:true,depthWrite:false,
     vertexShader:`attribute float aOpacity;varying float vAlpha;void main(){vec4 mv=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*mv;gl_PointSize=clamp(44./max(1.,-mv.z),1.,3.5);vAlpha=aOpacity;}`,
     fragmentShader:`varying float vAlpha;void main(){float d=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4(.52,.36,.20,vAlpha*(1.-smoothstep(.45,1.,d)));}`});
   const grains=new THREE.Points(grainGeo,grainMat);grains.frustumCulled=false;grains.renderOrder=13;group.add(grains);
-  function puff(x,z,y,r,strength,angle){
+  function puff(x,z,y,r,strength,angle,lifeScale=1){
     const p=particles[head++%P], a=random()*TAU, s=(.9+random()*1.9)*strength;
     p.x=x+(random()-.5)*r*.48;p.y=y+.15+random()*.30;p.z=z+(random()-.5)*r*.48;
     p.vx=Math.cos(a)*s*.45-Math.cos(angle)*strength*.72+.32;p.vz=Math.sin(a)*s*.45-Math.sin(angle)*strength*.72+.15;p.vy=(.45+random()*1.18)*strength;
-    p.life=p.max=1.05+random()*1.10+strength*.13;p.r=r*(1.25+random()*.85);p.k=(.31+random()*.29)*clamp(strength*.58,.18,1.);p.seed=random()*220;
+    p.life=p.max=(1.05+random()*1.10+strength*.13)*lifeScale;p.r=r*(1.25+random()*.85);p.k=(.31+random()*.29)*clamp(strength*.58,.18,1.);p.seed=random()*220;
   }
   // Physical granular ejecta share the existing grain draw call. Gravity and
   // terrain contact distinguish them from fine, slowly drifting dust volumes.
-  function eject(x,z,r,angle,count,force){
+  function eject(x,z,r,angle,count,force,biasSide=0){
     for(let i=0;i<count;i++){
       const p=sprayPool[sprayHead++%SPRAY_N];
-      const side=i%2?1:-1,yaw=angle+side*(.65+random()*1.45);
+      // biasSide throws most grains to the turn's outside; 0 alternates.
+      const side=biasSide?(i%4===3?-biasSide:biasSide):(i%2?1:-1),yaw=angle+side*(.65+random()*1.45);
       const along=(random()-.42)*r,lat=side*(.35+random()*.48)*r;
       p.x=x+Math.cos(angle)*along-Math.sin(angle)*lat;
       p.z=z+Math.sin(angle)*along+Math.cos(angle)*lat;
@@ -314,14 +382,17 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
     }
   }
   function reset(){
-    bytes.fill(0);field.fill(Infinity);tracks.needsUpdate=true;stampLast.clear();wakeLast.clear();stampCount=wakeStamps=sandBursts=activeSwells=0;
+    bytes.fill(0);field.fill(Infinity);stampTime.fill(-Infinity);wakeTime.fill(-Infinity);stampFadeAge.fill(0);wakeFadeAge.fill(0);
+    grooveTexels=fadedTexels=0;decayCursor=-1;lastDecayStart=-Infinity;trackUploadClock=0;grooveNow=0;
+    tracks.needsUpdate=true;stampLast.clear();wakeLast.clear();stampCount=wakeStamps=sandBursts=activeSwells=0;
     for(const c of swellCenters)c.set(0,0,1,0);
     lastBurstTime=-1;for(const p of particles)p.life=0;for(const p of sprayPool)p.life=0;sprayHead=activeSpray=0;cloudGeo.instanceCount=0;grainGeo.setDrawRange(0,0);lastElapsed=-1;emitClock=0;updateClock=0;
   }
   function update(state,camera,dt=0){
     if(!state?.player)return;
     if(Number.isFinite(state.elapsed)&&state.elapsed<lastElapsed-.1)reset();
-    lastElapsed=state.elapsed||0;
+    lastElapsed=state.elapsed||0;grooveNow=lastElapsed;trackUploadClock+=dt;
+    decayGrooves(grooveNow);
     const worms=state.worms||[], hero=state.player;updateClock+=dt;emitClock+=dt;
     activeSwells=0;
     const sorted=worms.filter(w=>w.alive!==false&&diving(w)&&progress(w)>.015&&Math.hypot(hero.x-w.x,hero.z-w.z)<85).sort((a,b)=>(a.id===hero.id?-1:b.id===hero.id?1:Math.hypot(hero.x-a.x,hero.z-a.z)-Math.hypot(hero.x-b.x,hero.z-b.z)));
@@ -381,37 +452,44 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
         }
         history.set(w.id,current);
       }
-      if(trackDirty){tracks.needsUpdate=true;trackDirty=false;}
     }
+    if(trackDirty&&trackUploadClock>=ATLAS_UPLOAD_INTERVAL_S){tracks.needsUpdate=true;trackDirty=false;trackUploadClock=0;}
     if(emitClock>=.038 && state.status!=='ready' && (state.elapsed||0)>.12){
       emitClock%=.038;
       for(const w of worms){
         if(w.alive===false||Math.hypot(hero.x-w.x,hero.z-w.z)>75||(w.jumpHeight||0)>.4||w.airborne)continue;
-        const r=w.size||1,a=w.angle||0, strong=w.boosting||w.drifting,depth=progress(w),force=strong?2.4:transitioning(w)?1.5:depth>.54?.48:.72;
-        const x=w.x-Math.cos(a)*r*.8,z=w.z-Math.sin(a)*r*.8;
+        const r=w.size||1,a=w.angle||0,depth=progress(w);
+        // Dust plan (dust-emission.js): count/strength/size/life scale with
+        // speed x turn load, biased to the rear-outside; dive depth still
+        // dampens surface dust. Stopping the turn drops back to cruise.
+        const plan=dustPlan(w,'high'),damp=transitioning(w)?.75:depth>.54?.45:1;
+        const force=plan.strength*damp;
+        const x=w.x-Math.cos(a)*r*plan.rearOffset,z=w.z-Math.sin(a)*r*plan.rearOffset;
         if(transitioning(w)&&w.id===hero.id)eject(x,z,r,a,4,.72);
         for(let side of [-1,1]){
+          const count=side===plan.outerSide?plan.outerPuffs:plan.innerPuffs;
           const sx=x-Math.sin(a)*side*r*(.86+depth*.30),sz=z+Math.cos(a)*side*r*(.86+depth*.30);
-          puff(sx,sz,terrainHeight(sx,sz)+depth*.17,r*(strong?1.8:depth>.54?.78:1.35),force,a);
-          if(w.id===hero.id&&strong)puff(sx,sz,terrainHeight(sx,sz)+.2,r*1.7,force,a);
+          for(let i=0;i<count;i++)puff(sx,sz,terrainHeight(sx,sz)+depth*.17,r*1.35*plan.radiusScale*(depth>.54?.58:1),force,a,plan.lifeScale);
         }
+        if(plan.grains>0&&depth<.54)eject(x,z,r,a,plan.grains,.5+plan.intensity*.8,plan.outerSide);
         if(w.id===hero.id&&w.body?.length>4){
           const b=w.body[Math.min(w.body.length-1,Math.floor(w.body.length*.27))];
-          if(depth<.54)puff(b.x,b.z,terrainHeight(b.x,b.z),r*1.8,force*.77,a);
+          if(depth<.54)puff(b.x,b.z,terrainHeight(b.x,b.z),r*1.8*plan.radiusScale,force*.77,a,plan.lifeScale);
         }
       }
     }
-    const alive=[];let g=0;
+    alivePool.length=0;const alive=alivePool;let g=0;
     for(const p of particles){
       if(p.life<=0)continue;
       p.life-=dt;if(p.life<=0)continue;
       p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;p.vx*=Math.exp(-.78*dt);p.vz*=Math.exp(-.78*dt);p.vy*=Math.exp(-.84*dt);
+      if(camera){const dx=p.x-camera.position.x,dy=p.y-camera.position.y,dz=p.z-camera.position.z;p.d2=dx*dx+dy*dy+dz*dz;}
       alive.push(p);
     }
-    if(camera)alive.sort((a,b)=>(b.x-camera.position.x)**2+(b.y-camera.position.y)**2+(b.z-camera.position.z)**2-((a.x-camera.position.x)**2+(a.y-camera.position.y)**2+(a.z-camera.position.z)**2));
+    if(camera)alive.sort((a,b)=>b.d2-a.d2);
     for(let i=0;i<alive.length;i++){
       const p=alive[i],life=p.life/p.max,age=1-life,k=i*3;
-      centers[k]=p.x;centers[k+1]=p.y;centers[k+2]=p.z;radii[i]=p.r*(1+age*2.4);alphas[i]=p.k*Math.sin(Math.PI*clamp(life,0,1))*.93;seeds[i]=p.seed;
+      centers[k]=p.x;centers[k+1]=p.y;centers[k+2]=p.z;radii[i]=p.r*(1+age*2.4);alphas[i]=p.k*dustAlpha(life)*.93;seeds[i]=p.seed;
       for(let j=0;j<2&&g<grainN;j++,g++){
         const a=p.seed+j*3.14159,rr=p.r*(.4+age*1.7);grainPos[g*3]=p.x+Math.cos(a+age)*rr;grainPos[g*3+1]=p.y+Math.sin(a*2.+age*3.)*rr*.55;grainPos[g*3+2]=p.z+Math.sin(a+age)*rr;grainAlpha[g]=alphas[i]*.51;
       }
@@ -436,6 +514,6 @@ export function createDesertV3({scene,worldSize=192,terrainHeight}){
     cloudGeo.instanceCount=alive.length;for(const k of ['aCenter','aRadius','aAlpha','aSeed'])cloudGeo.attributes[k].needsUpdate=true;
     grainGeo.setDrawRange(0,g);grainGeo.attributes.position.needsUpdate=true;grainGeo.attributes.aOpacity.needsUpdate=true;
   }
-  return {group,update,reset,metrics:()=>({traceStamps:stampCount,wakeStamps,sandBursts,activeSwells,activeSpray,dustBillboards:cloudGeo.instanceCount,assetMapsLoaded,dynamicTrackAtlas:trackN,terrainTriangles:N*N*2,tileCount:terrainTiles.length}),
+  return {group,update,reset,metrics:()=>({traceStamps:stampCount,wakeStamps,sandBursts,activeSwells,activeSpray,grooveTexels,fadedTexels,grooveLife:TRACE_LIFE,grooveFadeStart:TRACE_FADE_START,dustBillboards:cloudGeo.instanceCount,assetMapsLoaded,dynamicTrackAtlas:trackN,terrainTriangles:N*N*2,tileCount:terrainTiles.length}),
     dispose(){disposed=true;for(const tx of loadedTextures)tx.dispose();scene.remove(group);tracks.dispose();terrainMaterial.dispose();for(const tile of terrainTiles)tile.geometry.dispose();cloudMat.dispose();cloudGeo.dispose();quad.dispose();grainMat.dispose();grainGeo.dispose();}};
 }

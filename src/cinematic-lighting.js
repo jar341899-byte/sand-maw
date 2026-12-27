@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import {GRADE} from './color-grade.js';
 
 // V6 film lighting. This is the SAME world-space sun for sky, terrain
 // occlusion and conventional dynamic shadow maps.
 export const CINEMA_SUN = Object.freeze({x:-40,y:13,z:-18});
-export const CINEMA_FOG = 0xc1b39f;
+export const CINEMA_FOG = GRADE.film.fog; // warm haze, see color-grade.js
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 
 function duneHeight(height,world,x,z){

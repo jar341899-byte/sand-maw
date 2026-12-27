@@ -373,3 +373,60 @@
  .sm-action b {font-size:8px;}
  .sm-action small {font-size:6px;}
 }
+
+/* Task 3: portrait text overflow / overlap fixes. */
+.sm-seg {display:inline-block;white-space:nowrap;}
+.sm-seg:not(:last-child)::after {content:"\00b7";margin:0 .4em;opacity:.7;}
+.sm-menu-foot>span {text-align:center;text-wrap:balance;max-width:100%;}
+.sm-menu-copy,.sm-menu-kicker,.sm-menu-cn {text-wrap:balance;line-break:strict;overflow-wrap:break-word;}
+.sm-joystick>span {white-space:nowrap;width:max-content;}
+.sm-action b,.sm-action small {white-space:nowrap;text-align:center;}
+.sm-view-strip {z-index:1;max-width:calc(100% - 28px);flex-wrap:nowrap;}
+.sm-view-btn {position:relative;flex:0 0 auto;white-space:nowrap;gap:8px;}
+.sm-view-btn>span {display:block;flex:0 0 auto;white-space:nowrap;line-height:1.2;}
+.sm-view-btn>kbd {position:static;flex:0 0 auto;margin:0;}
+@media (pointer:coarse),(max-width:780px),(orientation:landscape) and (max-height:470px) {
+ .sm-key-hint {display:none;}
+ .sm-boost small {max-width:none;white-space:nowrap;}
+ .sm-view-btn>kbd {display:none;}
+}
+
+/* Task 14: HUD length/score pop on pickup (duration mirrors HUD_POP_MS). */
+.sm-length strong,.sm-vital-main strong {display:inline-block;transform-origin:left center;}
+.sm-pop {animation:sm-pop 380ms ease-out;}
+@keyframes sm-pop {0%{transform:scale(1);}35%{transform:scale(1.28);color:#ffd98a;}100%{transform:scale(1);}}
+@media (prefers-reduced-motion:reduce){.sm-pop{animation:none;}}
+
+/* Task 15: kill feed under the rank panel + threat warning banner. */
+.sm-feed {position:absolute;top:max(300px,calc(env(safe-area-inset-top) + 277px));right:max(29px,env(safe-area-inset-right));width:208px;display:grid;gap:4px;pointer-events:none;}
+.sm-feed-item {padding:5px 8px;font-size:11px;line-height:1.35;color:#e8d5b5;background:rgba(27,20,13,.55);border-right:2px solid rgba(217,180,125,.45);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sm-feed-item.is-you {color:#ffe9bb;background:rgba(58,38,18,.72);border-right-color:#e0a861;font-weight:700;}
+.sm-feed-item[data-kind="cutoff-on-you"],.sm-feed-item[data-kind="death"] {color:#ffb59a;border-right-color:#d76e46;}
+.sm-warning {position:absolute;left:50%;top:16%;transform:translateX(-50%);padding:5px 14px;font-size:13px;font-weight:760;letter-spacing:.08em;color:#ffd9a8;background:rgba(52,26,14,.55);border:1px solid rgba(224,168,97,.5);white-space:nowrap;pointer-events:none;}
+.sm-warning[data-level="imminent"] {color:#ffb59a;border-color:rgba(215,110,70,.85);background:rgba(66,24,12,.68);}
+.sm-ui:not(.is-playing) .sm-feed,.sm-ui:not(.is-playing) .sm-warning {display:none;}
+@media (max-width:780px) {
+ .sm-feed {top:max(238px,calc(env(safe-area-inset-top) + 221px));right:max(13px,env(safe-area-inset-right));width:144px;}
+ .sm-feed-item {font-size:9px;padding:4px 6px;}
+ .sm-warning {top:19%;font-size:11px;}
+}
+
+/* Task 16: warm translucent HUD panels, size-capped so the arena and the
+   touch buttons stay clear. Numbers mirror UI_PANEL in src/color-grade.js. */
+.sm-ui {
+  --sm-panel: rgba(27, 20, 13, .52);
+  --sm-panel-strong: rgba(52, 32, 16, .62);
+  --sm-panel-menu: rgba(27, 20, 15, .80);
+}
+.sm-vitals {background:var(--sm-panel);max-width:140px;}
+.sm-rank-panel {background:var(--sm-panel);max-width:140px;}
+.sm-feed {width:min(190px,42vw);}
+.sm-feed-item {background:var(--sm-panel);}
+.sm-feed-item.is-you {background:var(--sm-panel-strong);}
+.sm-warning {background:var(--sm-panel);max-width:92vw;overflow:hidden;text-overflow:ellipsis;}
+.sm-warning[data-level="imminent"] {background:var(--sm-panel-strong);}
+.sm-icon-btn,.sm-view-btn {background:var(--sm-panel);}
+.sm-menu-card {background:var(--sm-panel-menu);}
+@media (max-width:780px) {
+  .sm-feed {width:min(140px,38vw);}
+}

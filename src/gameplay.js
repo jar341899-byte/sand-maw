@@ -1,4 +1,6 @@
 import {terrainHeight, terrainSlope} from './terrain.js';
+import {stepHeading, limitBend, cutoffEligible, headSweptHitsBody} from './steering.js';
+import {SPICE, chainPoint} from './spice-glow.js';
 // Sand Maw: deterministic, rendering-independent arena simulation.
 // Positions and headings are in XZ world coordinates. All durations are seconds.
 export const GAME_CONFIG = Object.freeze({
@@ -80,14 +82,17 @@ function updateBody(w, initialize = false, dt = 0) {
   }
   w.body[0].diveDepth=w.diveDepth||0;
   // A chain of distance constraints preserves inertia and avoids body gaps.
+  // Each segment also bends at most MAX_SEGMENT_BEND from its neighbour, so
+  // a sharp head turn ripples down the chain as an S instead of folding.
   for (let i = 1; i < w.body.length; i++) {
     const p = w.body[i-1], q = w.body[i];
     const dx = q.x-p.x, dz = q.z-p.z, d = Math.hypot(dx,dz);
-    if (d < 1e-8) {
-      q.x = p.x - Math.cos(w.angle)*spacing; q.z = p.z - Math.sin(w.angle)*spacing;
-    } else {
-      q.x = p.x + dx/d*spacing; q.z = p.z + dz/d*spacing;
+    let dir = d < 1e-8 ? w.angle + Math.PI : Math.atan2(dz,dx);
+    if (i > 1) {
+      const prev = w.body[i-2];
+      dir = limitBend(Math.atan2(p.z-prev.z,p.x-prev.x), dir);
     }
+    q.x = p.x + Math.cos(dir)*spacing; q.z = p.z + Math.sin(dir)*spacing;
   }
 }
 
@@ -97,7 +102,7 @@ function makeWorm(state, id, x, z, angle, mass, ai, color) {
     size:1,length:13,body:[],groundY:terrainHeight(x,z),terrainSlope:0,airborne:false,coastHeight:0,verticalSpeed:0,coastCooldown:0,driftAngle:0,tailSlip:0,diving:false,drifting:false,energy:100,boosting:false,burrowing:true,jumpHeight:0,
     diveDepth:0,diveProgress:0,diveState:"surface",diveLocked:false,
     jumpProgress:0,attackTime:0,jumpTime:0,jumpCooldown:0,jumpHeld:false,
-    vx:Math.cos(angle)*GAME_CONFIG.baseSpeed,vz:Math.sin(angle)*GAME_CONFIG.baseSpeed,
+    vx:Math.cos(angle)*GAME_CONFIG.baseSpeed,vz:Math.sin(angle)*GAME_CONFIG.baseSpeed,headingRate:0,
     prevX:x,prevZ:z,decisionTime:0,aiAngle:angle,aiBoost:false,aiJump:false,
     invulnerable:ai ? 1 : state.config.playerGrace,respawnTime:0
   };
@@ -126,11 +131,13 @@ function addFood(state,x,z,value,kind='spice') {
   state.food.push({id:state.nextFoodId++,x:clamp(x,-bound,bound),z:clamp(z,-bound,bound),value,kind});
 }
 function spawnFood(state) {
-  const bound=state.worldSize/2-3, rich=random(state)<0.12;
-  if(state.foodClusters.length&&random(state)<.78){
+  const bound=state.worldSize/2-3, rich=random(state)<SPICE.richShare;
+  if(state.foodClusters.length&&random(state)<SPICE.chainShare){
+    // Orbs string along each cluster's arc chain (spice-glow.js), so a
+    // feeding run reads as following a glowing string, not a disc blob.
     const center=state.foodClusters[Math.floor(random(state)*state.foodClusters.length)];
-    const a=rand(state,0,TAU),r=3+5*Math.sqrt(random(state));
-    addFood(state,center.x+Math.cos(a)*r,center.z+Math.sin(a)*r,rich?5:2,rich?'crystal':'spice');
+    const p=chainPoint(center,center.angle,random(state),rand(state,-1,1),rand(state,-1,1));
+    addFood(state,p.x,p.z,rich?5:2,rich?'crystal':'spice');
   }else addFood(state,rand(state,-bound,bound),rand(state,-bound,bound),rich?5:2,rich?'crystal':'spice');
 }
 
@@ -142,9 +149,9 @@ export function createGame(options = {}) {
   const worldSize = Number.isFinite(config.worldSize) ? Math.max(80,config.worldSize) : GAME_CONFIG.worldSize;
   const state = {config,seed,rng:seed,worldSize,player:null,worms:[],food:[],status:'ready',score:0,elapsed:0,events:[],nextFoodId:1,accumulator:0};
   const clusterRng={rng:seed^0x6f4d23a1};
-  state.foodClusters=Array.from({length:10},(_,i)=>{
-    const a=i*TAU/10+rand(clusterRng,-.20,.20),r=worldSize*(i%2===0?.35:.23)*rand(clusterRng,.9,1.1);
-    return {x:Math.cos(a)*r,z:Math.sin(a)*r};
+  state.foodClusters=Array.from({length:SPICE.clusterCount},(_,i)=>{
+    const a=i*TAU/SPICE.clusterCount+rand(clusterRng,-.20,.20),r=worldSize*(i%2===0?.35:.23)*rand(clusterRng,.9,1.1);
+    return {x:Math.cos(a)*r,z:Math.sin(a)*r,angle:rand(clusterRng,0,TAU)};
   });
   state.player=makeWorm(state,'player',0,0,0,config.baseMass,false,'#d8b57d');
   state.worms.push(state.player);
@@ -164,12 +171,14 @@ export const resetGame = createGame;
 function event(state,type,w,value=0,targetId) {
   state.events.push({type,x:w.x,z:w.z,id:w.id,value,...(targetId===undefined?{}:{targetId})});
 }
-function gain(state,w,amount,kind,targetId) {
+function gain(state,w,amount,kind,targetId,pos) {
   if(w.ai) amount=Math.min(amount*state.config.aiGrowth,Math.max(0,state.config.aiMassCap-w.mass));
   w.mass += amount; dimensions(w);
   if(!w.ai) state.score += Math.round(amount * (kind==='worm'?15:10));
   event(state,'eat',w,amount,targetId);
   const e = state.events[state.events.length-1]; e.kind=kind;
+  // Pickup feedback bursts at the orb, not at the worm's head.
+  if(pos){e.x=pos.x;e.z=pos.z;}
 }
 function aiInput(state,w,dt) {
   w.decisionTime -= dt;
@@ -279,8 +288,15 @@ function move(state,w,input,dt) {
   const inertia=1+0.36*Math.max(0,w.size-1);
   const turning=c.turnRate/inertia*(underground?.84:w.drifting?1.24:w.boosting?.83:w.jumpTime>0?.52:1);
   w.prevAngle=w.angle;
-  w.angle+=Math.abs(steer)>0.02?steer*turning*dt:clamp(angleDiff(target,w.angle),-turning*dt,turning*dt);
-  w.angle=Math.atan2(Math.sin(w.angle),Math.cos(w.angle));
+  // Angular inertia: heading rate winds up/down instead of snapping to the
+  // turn-rate cap. Bigger worms also wind up slower (same inertia divisor).
+  const diff=angleDiff(target,w.angle);
+  // Relative steering (incl. steer=0 with no direction) unwinds through
+  // inertia; direction steering caps the step so it cannot overshoot.
+  const steerMode=Math.abs(steer)>0.02||(Number.isFinite(input.steer)&&ix*ix+iz*iz<=1e-6);
+  const desiredRate=steerMode?steer*turning:clamp(diff/Math.max(dt,1e-6),-turning,turning);
+  const stepped=stepHeading(w.angle,w.headingRate||0,desiredRate,dt,steerMode?Infinity:Math.abs(diff),1/inertia);
+  w.angle=stepped.angle;w.headingRate=stepped.headingRate;
   const previousGround=w.groundY;
   const previousSlope=w.terrainSlope;
   const oldDir=Math.hypot(w.vx,w.vz)>0.001?Math.atan2(w.vz,w.vx):w.angle;
@@ -302,7 +318,7 @@ function move(state,w,input,dt) {
   let hit=false;
   if(w.x>bound || w.x<-bound){w.x=clamp(w.x,-bound,bound);if(w.vx*Math.sign(w.x)>0)w.vx=-w.vx*.55;hit=true;}
   if(w.z>bound || w.z<-bound){w.z=clamp(w.z,-bound,bound);if(w.vz*Math.sign(w.z)>0)w.vz=-w.vz*.55;hit=true;}
-  if(hit)w.angle=Math.atan2(w.vz,w.vx);
+  if(hit){w.angle=Math.atan2(w.vz,w.vx);w.headingRate=0;}
   w.speed=Math.hypot(w.vx,w.vz);
   w.driftAngle=angleDiff(Math.atan2(w.vz,w.vx),w.angle);
   w.groundY=terrainHeight(w.x,w.z);
@@ -348,11 +364,13 @@ function collisionWithMouth(attacker,prey,headOnly=false) {
   }
   return false;
 }
-function kill(state,prey,attacker) {
+function kill(state,prey,attacker,cause='mouth') {
   prey.alive=false;prey.respawnTime=3.2;prey.boosting=false;prey.burrowing=false;
   const harvested=prey.mass*0.66;
   gain(state,attacker,harvested,'worm',prey.id);
   event(state,'death',prey,0,attacker.id);
+  // Tag the cause so the feed can tell a cut-off from an ordinary bite.
+  state.events[state.events.length-1].cause=cause;
   // Remains make the contested kill site interesting to nearby survivors.
   for(let i=0;i<Math.min(8,Math.ceil(prey.mass/14));i++) {
     const p=prey.body[Math.min(prey.body.length-1,i*2)];
@@ -368,13 +386,19 @@ function resolvePredation(state) {
     for(const b of state.worms) {
       const active=a.attackTime>0;
       const ratio=active?state.config.eatRatio:state.config.naturalEatRatio;
-      if(a===b||!a.alive||!b.alive||a.diving||b.diving||a.diveDepth>a.size*.22||b.diveDepth>b.size*.22||b.invulnerable>0||a.mass<b.mass*ratio) continue;
+      if(a===b||!a.alive||!b.alive||a.diving||b.diving||a.diveDepth>a.size*.22||b.diveDepth>b.size*.22||b.invulnerable>0||a.mass<b.mass*state.config.eatRatio) continue;
       // Early learning phase: even incidentally crossing an AI is harmless.
       if(!b.ai && state.elapsed<state.config.aiPlayerHuntDelay && !active) continue;
       // A broad phase includes trailing body length.
       if(distanceSq(a.x,a.z,b.x,b.z)>(b.length+a.size*4+5)**2) continue;
-      if(collisionWithMouth(a,b,!active)) {
-        kill(state,b,a);
+      const mouthKill=a.mass>=b.mass*ratio&&collisionWithMouth(a,b,!active);
+      // Cut-off: turning hard across the prey's path so its head runs into
+      // the flank. The early learning phase stays harmless for the player.
+      const cutoffKill=!mouthKill&&cutoffEligible(a,b,state.config.eatRatio)
+        &&(b.ai||state.elapsed>=state.config.aiPlayerHuntDelay)
+        &&headSweptHitsBody(b.prevX,b.prevZ,b.x,b.z,a.body,a.size*.9+b.size*.67,undefined,a.size*1.1);
+      if(mouthKill||cutoffKill) {
+        kill(state,b,a,cutoffKill?'cutoff':'mouth');
         if(state.status==='dead')return;
       }
     }
@@ -388,7 +412,7 @@ function resolveFood(state) {
       const reach=w.size*0.95+0.63;
       if(pointSegmentDistSq(f.x,f.z,w.prevX,w.prevZ,w.x,w.z)<=reach*reach) {
         state.food.splice(i,1);
-        gain(state,w,f.value,f.kind,f.id);
+        gain(state,w,f.value,f.kind,f.id,f);
         break;
       }
     }

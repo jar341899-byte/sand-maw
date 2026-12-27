@@ -5,6 +5,8 @@ import { createVisual } from './visual.js';
 import { createCompat } from './compat.js';
 import { createUI } from './ui.js';
 import { terrainHeight, terrainSlope } from './terrain.js';
+import { resolveQualityPreference, saveQualityPreference } from './prefs.js';
+import { DPR_CHECK_MS, nextDprScale } from './perf-budget.js';
 
 const canvas = document.getElementById('canvas');
 const compatCanvas = document.createElement('canvas');
@@ -21,11 +23,12 @@ let game = createGame(seed === undefined ? {} : { seed });
 let webglVisual=null, compatVisual=null, visual=null, ui;
 let paused = false, accumulator=0, lastTime=0, frameCount=0, shownMode=null, fatal=null, visualDirty=true;
 let frames=[], overallFrames=[], cpuSamples=[];let nextReadyRender=0,readySettled=false,readyRenders=0;
+let dprScale=1,lastDprCheck=0;
 const mobile = window.innerWidth < 760 || window.matchMedia?.('(pointer: coarse)').matches;
 const qaRequested = search.get('qa') === '1';
 let lastQA = -1000;
 const requestedQuality=search.get('quality');
-let qualityPreference=search.get('compat')==='1'?'compat':(['high','medium','low','ultra','compat'].includes(requestedQuality)?requestedQuality:'high'), quality='high', qualityLastChange=0, rendererName='unknown', softwareWebGL=false;
+let qualityPreference=resolveQualityPreference(search), quality='high', qualityLastChange=0, rendererName='unknown', softwareWebGL=false;
 const QUALITIES=['high','medium','ultra','compat'];
 const QUALITY_TEXT={high:'电影3D',medium:'标准3D',low:'低画质3D',ultra:'流畅3D',compat:'兼容2D'};
 function newTelemetry(){return {takeoffs:0,landings:0,maxJumpHeight:0,maxDriftDeg:0,maxDiveDepth:0,diveEntries:0,diveExits:0,minGround:null,maxGround:null,maxSlope:0,recentEvents:[]};}
@@ -88,6 +91,7 @@ function setQuality(next){
     visual.setQuality?.(next);
   }
   quality=next;readySettled=false;readyRenders=0;qualityLastChange=performance.now();frames=[];cpuSamples=[];visualDirty=true;
+  dprScale=1;lastDprCheck=0;visual.setPixelRatioScale?.(1);
   visual.resize?.();
   labelQuality();syncView();
 }
@@ -95,6 +99,7 @@ function cycleQuality(){
   const idx=QUALITIES.indexOf(qualityPreference);
   qualityPreference=QUALITIES[(idx+1)%QUALITIES.length];
   const next=qualityPreference==='auto'?('high'):qualityPreference;
+  saveQualityPreference(qualityPreference);
   setQuality(next);
 }
 function begin(){
@@ -151,6 +156,12 @@ function adapt(now){
   else if(quality==='low'&&avg>65)setQuality('ultra');
   else if(quality==='ultra'&&avg>120)setQuality('compat');
 }
+function adaptDpr(now){
+  if(quality==='compat'||now-lastDprCheck<DPR_CHECK_MS||frames.length<20)return;
+  lastDprCheck=now;
+  const next=nextDprScale(dprScale,average(frames.slice(-30)));
+  if(next!==dprScale){dprScale=next;visual?.setPixelRatioScale?.(dprScale);}
+}
 function performanceMetrics(){
   const sorted=frames.slice().sort((a,b)=>a-b),avg=average(sorted);
   const p95=(key)=>{
@@ -165,7 +176,7 @@ function performanceMetrics(){
     quality,qualityPreference,viewMode,renderMode:quality==='compat'?'canvas2d':'webgl3d',
     renderer:rendererName,softwareWebGL,
     drawCalls:visual?.renderer?.info?.render?.calls??null,triangles:visual?.renderer?.info?.render?.triangles??null,
-    pixelRatio:visual?.renderer?.getPixelRatio?.()??(compatCanvas.clientWidth?compatCanvas.width/compatCanvas.clientWidth:null)
+    pixelRatio:visual?.renderer?.getPixelRatio?.()??(compatCanvas.clientWidth?compatCanvas.width/compatCanvas.clientWidth:null),dprScale
   };
 }
 function cameraPose(){
@@ -220,7 +231,9 @@ function animate(now){
     const events=[];
     if(!paused&&game.status==='playing'){
       accumulator+=dt;let count=0;
-      const input=accumulator>=STEP?readWorldInput():null;
+      // Sample steering every display frame, not only on frames where a
+      // fixed step falls due, so input latency stays under one step.
+      const input=readWorldInput();
       while(accumulator>=STEP&&count++<30&&game.status==='playing'){
         updateGame(game,input,STEP);
         recordMotion();
@@ -241,7 +254,7 @@ function animate(now){
       readyRenders++;nextReadyRender=performance.now()+350;
       const v=visual.getVisualMetrics?.();
       if(quality!=='high'||(v?.desertV3?.assetMapsLoaded>=3&&v?.riderDetail?.assetMapsLoaded>=5&&v?.wormDetail?.assetMapsApplied>=3)||readyRenders>=18)readySettled=true;
-    }adapt(now);
+    }adapt(now);adaptDpr(now);
     }
     const uiStart=performance.now();
     syncMode();ui?.update?.(game);
@@ -266,7 +279,7 @@ try{
   // lightest 3D mode; sustained slow frames yield to the fast Canvas renderer.
   try{webglVisual=createVisual(canvas);inspectRenderer(webglVisual.renderer);}
   catch(error){console.warn('WebGL initialization unavailable; using compatibility mode.');}
-  ui=createUI({onStart:begin,onPause:pause,onRestart:restart,onResume:resume,onQualityToggle:cycleQuality,onViewToggle:cycleView});
+  ui=createUI({onStart:begin,onPause:pause,onRestart:restart,onResume:resume,onQualityToggle:cycleQuality,onViewToggle:cycleView,onCameraAdjust:adj=>visual?.adjustCamera?.(adj)});
   setQuality(qualityPreference==='compat'?'compat':webglVisual?(qualityPreference==='auto'?('high'):qualityPreference):'compat');
   window.addEventListener('resize',()=>{visual?.resize?.();visualDirty=true;});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();lastTime=0;});

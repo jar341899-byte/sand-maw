@@ -2,6 +2,12 @@
  * SAND MAW — responsive HUD, menu, and unified desktop/touch input.
  * Input axes are relative to the screen: +x right, +z down.
  */
+import { createToastState, showToastState, clearToastState, tickToastState, TOAST_EMERGE_MS } from './toast.js';
+import { loadSfxPreference, saveSfxPreference, sfxViewState } from './prefs.js';
+import { stageLabel, rankLabel } from './hud-status.js';
+import { HUD_POP_MS } from './spice-glow.js';
+import { createFeedState, pushFeed, tickFeed, clearFeed, classifyKill, threatWarning, leaderboardRows, wormName } from './event-feed.js';
+
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = value => Math.round(Number(value) || 0).toLocaleString('en-US');
 
@@ -34,10 +40,12 @@ const markup = `
       <div class="sm-stage"><span class="sm-stage-dot"></span><span data-sm="stage">潜伏于沙海</span><b class="sm-protection" data-sm="protection" hidden></b></div>
     </section>
     <section class="sm-rank-panel" aria-label="竞技场排名">
-      <button type="button" class="sm-rank-head" data-sm="rankToggle" aria-expanded="false" aria-label="展开沙海排名"><span class="sm-eyebrow">排名</span><span data-sm="rankTotal">— / —</span></button>
-      <ol class="sm-leaderboard" data-sm="leaders" hidden><li><span>01</span><b>你</b><span>20</span></li></ol>
+      <button type="button" class="sm-rank-head" data-sm="rankToggle" aria-expanded="true" aria-label="收起沙海排名"><span class="sm-eyebrow">排名</span><span data-sm="rankTotal">— / —</span></button>
+      <ol class="sm-leaderboard" data-sm="leaders"><li><span>01</span><b>你</b><span>20</span></li></ol>
     </section>
     <div class="sm-toast" data-sm="toast" aria-live="polite"></div>
+    <div class="sm-warning" data-sm="warning" aria-live="polite" hidden></div>
+    <div class="sm-feed" data-sm="feed" aria-live="polite"></div>
     <div class="sm-desktop-bottom">
       <div class="sm-minimap-panel"><canvas data-sm="minimap" width="126" height="126" aria-label="沙海小地图"></canvas><div><i></i><span>沙海雷达</span><span class="sm-map-index">SECTOR 01</span></div></div>
       <div class="sm-objective"><span>行动准则</span><p>循香料而行 · 避开巨虫</p></div>
@@ -56,7 +64,7 @@ const markup = `
       <div class="sm-touch-actions">
         <button class="sm-action sm-boost" data-sm="boost" type="button" aria-label="按住冲刺，双击主动跃击">
           <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="m17 3-9 15h8l-1 11 10-16h-9z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-          <b>SURGE</b><small>SPACE · 双击跃击</small>
+          <b>SURGE</b><small><span class="sm-key-hint">SPACE · </span>双击跃击</small>
         </button>
         <button class="sm-action sm-dive" data-sm="dive" type="button" aria-label="按住潜沙，耗能保护" title="按住潜入沙层 · 松开浮出 · 消耗能量">
           <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M5 13h22M9 21c4-5 10-5 14 0M11 8l5 5 5-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -79,13 +87,13 @@ const markup = `
       </div>
       <div class="sm-menu-hints" data-sm="menuHints">
         <div><span>01</span><b>猎食</b><small>质量 ≥1.8 倍咬头</small></div>
-        <div><span>02</span><b>SURGE</b><small>SPACE · 双击跃击</small><small>蓄能加速追捕</small></div>
+        <div><span>02</span><b>SURGE</b><small><span class="sm-key-hint">SPACE · </span>双击跃击</small><small>蓄能加速追捕</small></div>
         <div><span>03</span><b>跃击</b><small>≥1.28 倍咬虫身</small></div>
       </div>
       <button class="sm-primary" data-sm="primary" type="button"><span data-sm="primaryText">进入沙海</span><span class="sm-primary-mark" aria-hidden="true"></span></button>
       <button class="sm-secondary" data-sm="secondary" type="button" hidden>重新开始</button>
       <div class="sm-quality-menu"><span>卡顿？可切换兼容 2D</span><button data-sm="menuQuality" class="sm-quality-menu-btn" type="button" aria-label="切换画质，当前自动·3D"><span>画质</span><b data-sm="menuQualityText">自动·3D</b></button></div>
-      <div class="sm-menu-foot"><span class="sm-desktop-instruction">A/D 转向 · SPACE 越丘冲刺 · 按住 S 潜沙，松开上浮 · SHIFT 漂移 · J 跃击</span><span class="sm-mobile-instruction">左摇杆转向 · 按住 SURGE 冲刺 · 双击跃击 · 按住 DIVE 潜沙，松开上浮 · DRIFT 漂移</span><span class="sm-menu-index">SAND SYSTEM / 01</span></div>
+      <div class="sm-menu-foot"><span class="sm-desktop-instruction"><span class="sm-seg">A/D 转向</span> <span class="sm-seg">SPACE 越丘冲刺</span> <span class="sm-seg">按住 S 潜沙，松开上浮</span> <span class="sm-seg">SHIFT 漂移</span> <span class="sm-seg">J 跃击</span></span><span class="sm-mobile-instruction"><span class="sm-seg">左摇杆转向</span> <span class="sm-seg">按住 SURGE 冲刺</span> <span class="sm-seg">双击跃击</span> <span class="sm-seg">按住 DIVE 潜沙，松开上浮</span> <span class="sm-seg">DRIFT 漂移</span></span><span class="sm-menu-index">SAND SYSTEM / 01</span></div>
     </div>
   </div>
 `;
@@ -96,7 +104,7 @@ function duration(seconds) {
 }
 
 function makeAudio() {
-  let ctx = null, enabled = true;
+  let ctx = null, enabled = loadSfxPreference();
   let lastEat = 0;
   function unlock() {
     if (!enabled) return;
@@ -130,7 +138,7 @@ function makeAudio() {
   return {
     unlock, sound,
     get enabled() { return enabled; },
-    toggle() { enabled = !enabled; if (enabled) unlock(); return enabled; },
+    toggle() { enabled = !enabled; saveSfxPreference(enabled); if (enabled) unlock(); return enabled; },
     dispose() { try { ctx?.close().catch(() => {}); } catch {} },
   };
 }
@@ -162,9 +170,13 @@ export function createUI({
   let mouseBoost = false, mouseJump = false;
   let jumpPending = false, lastSurgePress = -Infinity;
   const boostPointers = new Set(), divePointers = new Set(), driftPointers = new Set();
-  let lastHud = -1e6, lastMap = -1e6, toastUntil = 0;
+  let lastHud = -1e6, lastMap = -1e6;
+  const toastState = createToastState();
+  let toastPlayer = null;
   const seenEvents = new WeakSet();
   let leaderHTML = '';
+  const feedState = createFeedState();
+  let feedHTML = '', warningText = '';
   let mapCtx;
   try { mapCtx = el.minimap.getContext('2d'); } catch {}
   const normalize = (x,z) => {
@@ -218,13 +230,15 @@ export function createUI({
     const aria='切换画质，当前'+text;
     el.quality.setAttribute('aria-label',aria); el.menuQuality.setAttribute('aria-label',aria);
   }
-  function toggleSfx() {
-    const enabled = audio.toggle();
-    el.sound.setAttribute('aria-label', enabled ? '关闭音效' : '开启音效');
-    el.sound.setAttribute('aria-pressed', String(enabled));
-    el.sound.classList.toggle('is-muted', !enabled);
-    el.viewSfx.textContent=enabled?'SFX ON':'SFX OFF';el.viewSfx.setAttribute('aria-pressed',String(enabled));el.viewSfx.setAttribute('aria-label',enabled?'关闭音效':'开启音效');
+  function syncSfx() {
+    const v = sfxViewState(audio.enabled);
+    el.sound.setAttribute('aria-label', v.label);
+    el.sound.setAttribute('aria-pressed', v.pressed);
+    el.sound.classList.toggle('is-muted', v.muted);
+    el.viewSfx.textContent = v.text; el.viewSfx.setAttribute('aria-pressed', v.pressed); el.viewSfx.setAttribute('aria-label', v.label);
   }
+  function toggleSfx() { audio.toggle(); syncSfx(); }
+  syncSfx();
   on(el.sound,'click',toggleSfx);on(el.viewSfx,'click',toggleSfx);
   const controls = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','Space','KeyJ','Escape','KeyP','KeyF']);
   on(window, 'keydown', ev => {
@@ -270,6 +284,55 @@ export function createUI({
   on(window, 'pointerup', ev => { if (ev.pointerType === 'mouse') { if (ev.button === 0) mouseBoost = false; if (ev.button === 2) mouseJump = false; } });
   on(window, 'pointercancel', ev => { if (ev.pointerType === 'mouse') mouseBoost = mouseJump = false; });
   on(canvas, 'contextmenu', ev => ev.preventDefault());
+  // Camera orbit/zoom: wheel zooms, middle-button drag orbits (mouse);
+  // two-finger pinch zooms and drags orbit (touch). Orbit eases back
+  // behind the worm on release (see camera-motion.js).
+  on(canvas, 'wheel', ev => {
+    if (mode !== 'playing') return;
+    ev.preventDefault();
+    onCameraAdjust({zoomFactor: Math.exp(-Math.sign(ev.deltaY) * 0.12)});
+  }, {passive:false});
+  let orbitDrag = null;
+  const pinchPointers = new Map();
+  let pinchDist = 0;
+  on(canvas, 'pointerdown', ev => {
+    if (mode !== 'playing') return;
+    if (ev.pointerType === 'mouse' && ev.button === 1) {
+      ev.preventDefault(); orbitDrag = {id: ev.pointerId, x: ev.clientX};
+    } else if (ev.pointerType !== 'mouse') {
+      pinchPointers.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
+      if (pinchPointers.size === 2) {
+        const [a,b] = [...pinchPointers.values()];
+        pinchDist = Math.hypot(a.x-b.x, a.y-b.y);
+      }
+    }
+  }, {passive:false});
+  on(window, 'pointermove', ev => {
+    if (orbitDrag && ev.pointerId === orbitDrag.id) {
+      onCameraAdjust({orbitDelta: (ev.clientX - orbitDrag.x) * 0.005});
+      orbitDrag.x = ev.clientX;
+    } else if (pinchPointers.has(ev.pointerId)) {
+      const prev = pinchPointers.get(ev.pointerId);
+      pinchPointers.set(ev.pointerId, {x: ev.clientX, y: ev.clientY});
+      if (pinchPointers.size === 2 && pinchDist > 0) {
+        const [a,b] = [...pinchPointers.values()];
+        const dist = Math.hypot(a.x-b.x, a.y-b.y);
+        if (dist > 0) onCameraAdjust({zoomFactor: pinchDist / dist});
+        pinchDist = dist;
+      } else if (pinchPointers.size === 1) {
+        onCameraAdjust({orbitDelta: (ev.clientX - prev.x) * 0.005});
+      }
+    }
+  });
+  const endOrbit = ev => {
+    if (orbitDrag && ev.pointerId === orbitDrag.id) { orbitDrag = null; onCameraAdjust({orbitEnd: true}); }
+    if (pinchPointers.delete(ev.pointerId)) {
+      pinchDist = 0;
+      if (pinchPointers.size === 0) onCameraAdjust({orbitEnd: true});
+    }
+  };
+  on(window, 'pointerup', endOrbit);
+  on(window, 'pointercancel', endOrbit);
   function moveJoy(ev) {
     const r = el.joystick.getBoundingClientRect(), radius = r.width * .31;
     const dx = ev.clientX - (r.left+r.width/2), dy = ev.clientY - (r.top+r.height/2);
@@ -310,8 +373,29 @@ export function createUI({
     on(window,'pointerup',release); on(window,'pointercancel',release);
   }
   bindAction(el.boost,boostPointers,true); bindAction(el.dive,divePointers,false); bindAction(el.drift,driftPointers,false);
-  function showToast(message,type,now=performance.now()) {
-    el.toast.textContent = message; el.toast.dataset.kind = type || 'neutral'; el.toast.classList.add('is-visible'); toastUntil = now + 1600;
+  function renderToast() {
+    el.toast.textContent = toastState.message; el.toast.dataset.kind = toastState.kind;
+    el.toast.classList.toggle('is-visible', toastState.visible);
+  }
+  function showToast(message,type,now=performance.now(),options) {
+    showToastState(toastState,message,type,now,options); renderToast();
+  }
+  function clearToast() { clearToastState(toastState); renderToast(); }
+  function renderFeed() {
+    const html = feedState.items.map(item =>
+      `<div class="sm-feed-item${item.playerInvolved ? ' is-you' : ''}" data-kind="${esc(item.kind)}">${esc(item.text)}</div>`).join('');
+    if (html !== feedHTML) { el.feed.innerHTML = html; feedHTML = html; }
+  }
+  function renderWarning(warn) {
+    const text = warn.level === 'none' ? ''
+      : warn.level === 'imminent' ? `⚠ ${wormName(warn.worm.id)} 张口逼近`
+      : `巨虫接近 · ${wormName(warn.worm.id)}`;
+    if (text !== warningText) {
+      warningText = text;
+      el.warning.textContent = text;
+      el.warning.hidden = !text;
+      el.warning.dataset.level = warn.level;
+    }
   }
   function readInput() {
     if (mode !== 'playing') return {x:0,z:0,boost:false,jump:false,dive:false,drift:false,steer:0};
@@ -348,19 +432,35 @@ export function createUI({
     if (!state?.player) return;
     lastState=state;
     const now=performance.now(), player=state.player;
+    // A new game (restart) creates a new player object: drop any leftover toast.
+    if (toastPlayer !== player) { if (toastPlayer) { clearToast(); clearFeed(feedState); renderFeed(); renderWarning({level:'none'}); } toastPlayer = player; }
     for (const event of state.events || []) {
-      if (!event || typeof event !== 'object' || event.id !== player.id || seenEvents.has(event)) continue;
+      if (!event || typeof event !== 'object' || seenEvents.has(event)) continue;
+      if (event.type === 'death') {
+        // Kill feed covers every worm, not just the player; cause tells a
+        // cut-off apart from an ordinary bite (task 11/15).
+        seenEvents.add(event);
+        if (pushFeed(feedState, classifyKill(event, player.id), now)) renderFeed();
+        if(event.id===player.id && event.type==='death') {audio.sound('death'); clearToast();}
+        continue;
+      }
+      if (event.id !== player.id) continue;
       seenEvents.add(event);
       if (event.type === 'eat') {
         audio.sound('eat');
+        // Length/score numbers pop the instant an orb is eaten.
+        for (const node of [el.length, el.score]) {
+          node.classList.remove('sm-pop'); void node.offsetWidth; node.style.animationDuration=HUD_POP_MS+'ms'; node.classList.add('sm-pop');
+        }
         if(event.kind==='worm') showToast(`+ ${fmt(event.value)} · 吞噬`,'eat',now);
       } else if(event.type==='jump') {audio.sound('jump'); showToast('破沙而出','jump',now);}
       else if(event.type==='dive-enter') showToast('潜入沙层 · 按住继续','jump',now);
       else if(event.type==='dive-deep') showToast('沙下潜行','jump',now);
-      else if(event.type==='dive-surface') showToast(player.diveLocked?'能量耗尽 · 正在浮出':'正在浮出沙面','jump',now);
-      else if(event.type==='death') audio.sound('death');
+      else if(event.type==='dive-surface') showToast(player.diveLocked?'能量耗尽 · 正在浮出':'正在浮出沙面','jump',now,{tag:'dive-surface',duration:TOAST_EMERGE_MS});
+      else if(event.type==='dive-exit') { if(toastState.tag==='dive-surface') clearToast(); }
     }
-    if(now>toastUntil) el.toast.classList.remove('is-visible');
+    { const wasVisible=toastState.visible; tickToastState(toastState,now,player); if(wasVisible!==toastState.visible) renderToast(); }
+    if (tickFeed(feedState, now)) renderFeed();
     // Text writes only need 10Hz; frame input and effects remain immediate.
     if(now-lastHud>=100 || mode!=='playing'){
       lastHud=now;
@@ -371,28 +471,23 @@ export function createUI({
       el.energyTrack.classList.toggle('is-low',energy<25);
       el.protection.hidden=!(player.invulnerable>0 && mode==='playing');
       el.protection.textContent='保护 '+Math.ceil(player.invulnerable||0)+'s';
-      const phase=player.diveState;
-      const depthMeters=Math.round((player.diveDepth||0)*5);
-      el.stage.textContent=phase==='submerged'?'沙下潜行 · 深 '+depthMeters+'m':phase==='entering'?'下潜中 · 深 '+depthMeters+'m':phase==='emerging'?'浮出沙面 · 深 '+depthMeters+'m':player.diveLocked?'能量恢复 · 松开潜沙键':(player.jumpHeight||0)>.1?'越丘 · 腾空':player.drifting?'漂移':player.boosting?'冲刺':'骑乘中';
+      el.stage.textContent=stageLabel(mode,player);
       const worms=(state.worms||[]).filter(w=>w.alive).sort((a,b)=>b.mass-a.mass);
       const index=worms.findIndex(w=>w.id===player.id);
-      el.rankTotal.textContent=index>=0?`#${index+1} / ${worms.length}`:`— / ${worms.length}`;
-      let top=worms.slice(0,4);
-      if(index>=4) top=[...worms.slice(0,3),player];
-      const html=top.map((worm)=>{
-        const rank=worms.findIndex(w=>w.id===worm.id)+1;
-        const isPlayer=worm.id===player.id;
-        const name=isPlayer?'你 / YOU':(worm.name||`沙虫 ${String(worm.id).replace(/^worm[_-]?/,'')}`);
-        return `<li class="${isPlayer?'is-player':''}"><span>${String(rank).padStart(2,'0')}</span><b>${esc(name)}</b><span>${fmt(worm.mass)}</span></li>`;
-      }).join('');
+      el.rankTotal.textContent=rankLabel(mode,player,index,worms.length);
+      const board=leaderboardRows(state.worms||[],player.id);
+      const html=board.rows.map(row=>
+        `<li class="${row.isPlayer?'is-player':''}"><span>${String(row.rank).padStart(2,'0')}</span><b>${esc(row.name)}</b><span>${fmt(row.mass)}</span></li>`).join('');
       if(leaderHTML!==html){el.leaders.innerHTML=html;leaderHTML=html;}
+      renderWarning(mode==='playing' ? threatWarning(player,state.worms||[],state.config?.eatRatio||1.28) : {level:'none'});
     }
     if(now-lastMap>160){lastMap=now;drawMap(state);}
   }
   function setMode(next) {
     if(!['ready','playing','paused','dead','won'].includes(next)) return;
     const changed=mode!==next;
-    if(changed) resetInput();
+    if(changed) { resetInput(); clearToast(); }
+    if(changed) { clearFeed(feedState); renderFeed(); renderWarning({level:'none'}); }
     mode=next; root.dataset.mode=next; root.classList.toggle('is-playing',next==='playing');
     el.menu.hidden=next==='playing'; el.pause.hidden=next!=='playing'; el.secondary.hidden=next!=='paused';
     el.result.hidden=next!=='dead'&&next!=='won'; el.menuHints.hidden=next!=='ready';

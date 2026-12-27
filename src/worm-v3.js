@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {SHELL_MATERIAL,ringRadiusFactor} from './worm-shell.js';
 // Original sculpted sandworm shell. Dynamic surface follows the real game body,
 // independent of collision geometry; no external model or texture assets.
 const TAU=Math.PI*2, clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -66,22 +67,15 @@ function makeAtlas(){
    const cells=creaseField(wu,wv,21,61,32),little=creaseField(wu+.013,wv+.007,43,119,53);
    const crease=cells.edge*(.32+.68*cells.site)*(.4+.6*med);
    const micro=little.edge*(.28+.72*little.site)*(.35+.65*fine);
-   const erosion=noise(u,v,15,32,78),age=noise(u+.04,v,5,9,89);
-   // Abrasion preferentially removes protruding hide. Fine silt packs into
-   // sheltered pits and exposed rough crests; weathering settles in irregular
-   // islands, not identical rings. Keep the fine-grain PBR response separate
-   // from broad pigment so diffuse highlights do not turn into varnish.
-   const worn=Math.max(0,(age-.26)*1.35)*(.40+.60*broad);
-   const deposit=Math.max(0,(erosion-.32)*1.5)*(.45+.55*age)*(1-.50*crease)*(1-.40*lip);
-   const pitDust=(.25+.75*erosion)*crease*med;
-   height[k]=.19*broad-.08*lip-.105*wrinkle-.046*fineWrinkle-.048*scar+.11*med+.105*fine+.047*grit-.086*pore-.205*crease-.065*micro+.048*deposit+.022*pitDust;
+   const erosion=noise(u,v,15,32,78);
+   const deposit=Math.max(0,(erosion-.40)*1.67)*(1-.64*crease)*(1-.45*lip);
+   height[k]=.19*broad-.08*lip-.093*wrinkle-.041*fineWrinkle-.048*scar+.11*med+.095*fine+.035*grit-.086*pore-.19*crease-.060*micro+.035*deposit;
 
-   const shade=(coarse-.5)*41+(med-.5)*23+(fine-.5)*20+(grit-.5)*13-27*lip-29*wrinkle-14*fineWrinkle-14*scar-17*pore+9*broad-40*crease-15*micro+(cells.site-.5)*17+18*deposit+18*worn+8*pitDust;
-   // Dry gray-brown hide, cool fractures and pale warm abrasion. Midtone
-   // variation is intentionally mixed with large-scale per-creature pigment.
-   const rgb=[118+shade+9*deposit+5*worn,112+shade*.94+4*deposit,100+shade*.85-5*deposit];
-   const off=k*4;for(let a=0;a<3;a++)color[off+a]=clamp(Math.round(rgb[a]),39,216);color[off+3]=255;
-   const rr=clamp(Math.round(228+15*fine+14*deposit+8*worn-18*lip-11*crease+8*age),192,255);rough[off]=rough[off+1]=rough[off+2]=rr;rough[off+3]=255;
+   const shade=(coarse-.5)*31+(med-.5)*19+(fine-.5)*15+(grit-.5)*10-21*lip-27*wrinkle-12*fineWrinkle-14*scar-14*pore+8*broad-37*crease-13*micro+(cells.site-.5)*13+22*deposit;
+   // Neutral dry chitin with warm silt specks trapped on the exposed ridges.
+   const rgb=[123+shade+3*deposit,116+shade*.97,102+shade*.88-3*deposit];
+   const off=k*4;for(let a=0;a<3;a++)color[off+a]=clamp(Math.round(rgb[a]),48,220);color[off+3]=255;
+   const rr=clamp(Math.round(218+16*fine+9*coarse+13*deposit-9*broad),190,253);rough[off]=rough[off+1]=rough[off+2]=rr;rough[off+3]=255;
  }
  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
    const k=(y*W+x)*4,dx=(height[y*W+(x+1)%W]-height[y*W+(x+W-1)%W])*2.6,dy=(height[((y+1)%H)*W+x]-height[((y+H-1)%H)*W+x])*3.4;
@@ -110,16 +104,16 @@ function mergeReal(key,image,fallback){
      const l=src[i]*.24+src[i+1]*.62+src[i+2]*.14;
      const leather=clamp(l*1.56+22,49,175);
      // Preserve original fractured wrinkles, desaturate the reddish asset.
-     out[i]=Math.round(base[i]*.77+leather*.23);
-     out[i+1]=Math.round(base[i+1]*.77+leather*.21);
-     out[i+2]=Math.round(base[i+2]*.77+leather*.19);
+     out[i]=Math.round(base[i]*.67+leather*.33);
+     out[i+1]=Math.round(base[i+1]*.67+leather*.31);
+     out[i+2]=Math.round(base[i+2]*.67+leather*.28);
    }else if(key==='normalMap'){
-     const x=((base[i]-127.5)/127.5)*1.12+((src[i]-127.5)/127.5)*.67;
-     const y=((base[i+1]-127.5)/127.5)*1.12+((src[i+1]-127.5)/127.5)*.67;
+     const x=((base[i]-127.5)/127.5)*.98+((src[i]-127.5)/127.5)*.59;
+     const y=((base[i+1]-127.5)/127.5)*.98+((src[i+1]-127.5)/127.5)*.59;
      const inv=1/Math.hypot(x,y,1);
      out[i]=Math.round((.5+.5*x*inv)*255);out[i+1]=Math.round((.5+.5*y*inv)*255);out[i+2]=Math.round((.5+.5*inv)*255);
    }else{
-     const rough=clamp(Math.round(base[i+1]*.83+src[i+1]*.17+8),196,255);
+     const rough=clamp(Math.round(base[i+1]*.74+src[i+1]*.26+10),196,255);
      out[i]=out[i+1]=out[i+2]=rough;
    }out[i+3]=255;
  }
@@ -158,15 +152,10 @@ export function createWormV3(w,options={}){
  for(const [name,data,n] of [['position',pos,3],['normal',nor,3],['color',col,3],['uv',uv,2]])geometry.setAttribute(name,new THREE.BufferAttribute(data,n).setUsage(THREE.DynamicDrawUsage));
  geometry.setIndex(ind);geometry.setDrawRange(0,0);
  const textures=acquire();
- const material=new THREE.MeshPhysicalMaterial({...textures,color:0xffffff,roughness:1,metalness:0,vertexColors:true,normalScale:new THREE.Vector2(1.23,1.19),specularIntensity:.42,clearcoat:0});materials.add(material);
+ const material=new THREE.MeshStandardMaterial({...textures,color:0xffffff,roughness:SHELL_MATERIAL.cinematic.roughness,metalness:SHELL_MATERIAL.cinematic.metalness,vertexColors:true,normalScale:new THREE.Vector2(1.03,1.08)});materials.add(material);
  const mesh=new THREE.Mesh(geometry,material);mesh.frustumCulled=true;geometry.boundingSphere=new THREE.Sphere(new THREE.Vector3(),0);mesh.castShadow=true;mesh.receiveShadow=true;
  const group=new THREE.Group();group.add(mesh);group.name='Original layered-muscle sandworm';
  const cos=Array.from({length:stride},(_,j)=>Math.cos(j/sides*TAU)),sin=Array.from({length:stride},(_,j)=>Math.sin(j/sides*TAU));
- // Angular harmonics are static. Hoist weathering's two directional terms
- // out of the hot per-vertex loop using sin(a+b), so all live enemies remain
- // at the same topology and no extra trigonometric calls occur per vertex.
- const angular2=Array.from({length:sides},(_,j)=>[Math.sin(j/sides*TAU*2),Math.cos(j/sides*TAU*2)]);
- const angular3=Array.from({length:sides},(_,j)=>[Math.sin(j/sides*TAU*3),Math.cos(j/sides*TAU*3)]);
  const cx=new Float32Array(max),cy=new Float32Array(max),cz=new Float32Array(max),ss=new Float32Array(max),depths=new Float32Array(max);
  let disposed=false;
  function update(w,groundHeight,dt=0){
@@ -200,16 +189,8 @@ export function createWormV3(w,options={}){
     // Unequal annuli, arching longitudinal seams and low-frequency muscular
     // bands. Limit actual displacement frequencies to the mesh Nyquist rate;
     // fine scars belong to the normal map, not noisy polygonal silhouettes.
-    // Maintain exact contact crown at the saddle and front mount. More
-    // variable spacing and thickness further back breaks identical annuli.
-    const bloom=clamp((s-3.25)/2,0,1);
-    const irregularPhase=bloom*(.37*Math.sin(s*.43)+.29*Math.sin(s*3.17));
-    const phase=s*TAU/.64+.70*Math.sin(s*.88)+.36*Math.sin(s*2.19)+.15*Math.sin(s*4.7)+irregularPhase;
+    const phase=s*TAU/.64+.70*Math.sin(s*.88)+.36*Math.sin(s*2.19)+.15*Math.sin(s*4.7);
     const muscle=.022*Math.sin(s*.77)+.015*Math.sin(s*1.51);
-    const pigment=.5+.5*Math.sin(s*.48+1.5*Math.sin(s*.19)+(w.ai?2.1:0));
-    const ribAge=.5+.5*Math.sin(s*2.29+.73*Math.sin(s*.77));
-    const weatherA=s*.85+pigment*2.4,weatherB=-s*.47;
-    const sa=Math.sin(weatherA),ca=Math.cos(weatherA),sb=Math.sin(weatherB),cb=Math.cos(weatherB);
     for(let j=0;j<=sides;j++){
       const j0=j%sides,phi=j0/sides*TAU,cr=cos[j0],sr=sin[j0];
       const corr=phase+.27*Math.sin(phi*3+s*.88)+.13*Math.sin(phi*7-s*.44)+.055*Math.sin(phi*11+s*1.8);
@@ -221,22 +202,15 @@ export function createWormV3(w,options={}){
       const flute=Math.pow(.5+.5*Math.sin(phi*9+s*.91+.7*Math.sin(s*2.2)),7);
       const mantle=.022*Math.cos(phi*4+s*.63)+.011*Math.sin(phi*8-s*1.3)+.013*Math.sin(phi*3+s*.29);
       const irregular=mantle+muscle+(.007*Math.sin(phi*13+s*2.1));
-      const flankWear=bloom*(1-cr*cr)*(.012*(ribAge-.5)*shoulder-.014*(pigment-.5)*groove);
-      const ring=.932+.058*shoulder-.067*groove-.021*innerFold-.014*flute+irregular+flankWear;
+      const ring=ringRadiusFactor(shoulder,groove,innerFold,flute,irregular);
       const neck=clamp(s/.55,0,1),radius=r*Math.max(.055,tail)*(1+(ring-1)*neck);
       const u=cr*radius*upScale,v=sr*radius*breadth,jj=(i*stride+j),o=jj*3;
       pos[o]=cx[i]-dz*v-dx*tilt*u;pos[o+1]=cy[i]+u;pos[o+2]=cz[i]+dx*v-dz*tilt*u;
       minX=Math.min(minX,pos[o]);minY=Math.min(minY,pos[o+1]);minZ=Math.min(minZ,pos[o+2]);maxX=Math.max(maxX,pos[o]);maxY=Math.max(maxY,pos[o+1]);maxZ=Math.max(maxZ,pos[o+2]);
       uv[jj*2]=corr/(TAU*3);uv[jj*2+1]=j/sides;
-      const a3=angular3[j0],a2=angular2[j0];
-      const deposit=(.5+.5*(a3[0]*ca+a3[1]*sa))*(.5+.5*(a2[0]*cb+a2[1]*sb));
-      const weather=deposit*(.30+.70*shoulder)*(.40+.60*Math.max(0,cr));
-      const back=.92+.10*cr;
-      const shade=back*(.92+.06*shoulder-(.13+.06*ribAge)*groove-.066*innerFold-.036*flute)+.034*Math.sin(s*.71+phi*2)+(pigment-.5)*.18+(ribAge-.5)*.10+.11*weather;
-      // Broken mineral staining, sun-worn ochre shoulders and cooler folds.
-      // Large-scale color follows the worm's intrinsic arc length (no texture
-      // swimming as it moves), so the repeating atlas never repeats the age.
-      col[o]=shade*(w.ai?.96:1.04)+.055*weather;col[o+1]=shade*(w.ai?.96:1.01)+.018*weather;col[o+2]=shade*(w.ai?.98:.98)-.028*weather;
+      const back=.92+.10*cr,shade=back*(.94+.055*shoulder-.13*groove-.062*innerFold-.032*flute)+.036*Math.sin(s*.71+phi*2);
+      // Distinct subtle coloration between creatures; neutral weathered sand skin.
+      col[o]=shade*(w.ai?.96:1.04);col[o+1]=shade*(w.ai?.96:1.01);col[o+2]=shade*(w.ai?.98:.98);
     }
   }
   // Finite-difference normals of the actual displaced surface, including folded

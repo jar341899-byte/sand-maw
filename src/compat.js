@@ -1,5 +1,11 @@
 // Sand Maw — original low-cost Canvas2D renderer using the same XZ simulation.
 // No textures, WebGL, external assets or audio. Perspective is camera-relative.
+
+import {nameplatePlan,wormName} from './event-feed.js';
+import {GRADE} from './color-grade.js';
+import {dustPlan} from './dust-emission.js';
+import {traceAlpha} from './trail-groove.js';
+import {signaturePlan,dustEmitterAllowed} from './quality-degrade.js';
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const TAU=Math.PI*2;
 const angleDelta=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
@@ -11,6 +17,7 @@ export function createCompat(canvas) {
   let px=0,pz=0,c=1,s=0,scale=10,focal=25,anchor=0,horizon=0;
   let sky=null,land=null,lastEvents=null,particles=[],zoom=1;
   const marks=[];
+  const grooveMarks=[];const grooveLast=new Map();
 
   function resize() {
     const rect=canvas.getBoundingClientRect?.();
@@ -25,7 +32,7 @@ export function createCompat(canvas) {
     horizon=H*.17;
     anchor=H*.53;
     sky=ctx.createLinearGradient(0,0,0,horizon+H*.06);
-    sky.addColorStop(0,'#362e29');sky.addColorStop(.52,'#8d6546');sky.addColorStop(1,'#ecc092');
+    sky.addColorStop(0,GRADE.compat.skyTop);sky.addColorStop(.52,GRADE.compat.skyMid);sky.addColorStop(1,GRADE.compat.skyHorizon);
     land=ctx.createLinearGradient(0,horizon,0,H);
     land.addColorStop(0,'#d9a66d');land.addColorStop(.27,'#c89660');land.addColorStop(.60,'#ad794b');land.addColorStop(1,'#815337');
   }
@@ -125,6 +132,38 @@ export function createCompat(canvas) {
       ctx.globalAlpha=1;
     }
   }
+  // Groove trail (task 18): compat keeps the signature trench as dark
+  // stamped segments with the shared 34s-full / 48s-gone retention curve,
+  // thinned to a small ring buffer instead of disappearing.
+  function updateGrooves(state){
+    const plan=signaturePlan('compat').groove,player=state.player;
+    for(const w of state.worms||[]){
+      const own=w.id===player.id,dist=Math.hypot(w.x-px,w.z-pz);
+      const grounded=w.alive!==false&&!w.airborne&&(w.jumpHeight||0)<.42&&(w.diveDepth||0)<.30*(w.size||1);
+      if(!grounded||(!own&&dist>plan.range)){grooveLast.delete(w.id);continue;}
+      const prev=grooveLast.get(w.id);
+      if(!prev){grooveLast.set(w.id,{x:w.x,z:w.z});continue;}
+      const d=Math.hypot(w.x-prev.x,w.z-prev.z),step=own?plan.ownStep:plan.aiStep;
+      if(d<step)continue;
+      if(d>14){grooveLast.set(w.id,{x:w.x,z:w.z});continue;}
+      grooveMarks.push({ax:prev.x,az:prev.z,bx:w.x,bz:w.z,width:(w.size||1)*(w.drifting?1.5:1.1),born:time});
+      if(grooveMarks.length>plan.cap)grooveMarks.splice(0,grooveMarks.length-plan.cap);
+      grooveLast.set(w.id,{x:w.x,z:w.z});
+    }
+    ctx.lineCap='round';
+    for(let i=grooveMarks.length-1;i>=0;i--){
+      const m=grooveMarks[i],alpha=traceAlpha(time-m.born)*plan.opacity;
+      if(alpha<=0){grooveMarks.splice(i,1);continue;}
+      const a=project(m.ax,m.az),b=project(m.bx,m.bz);
+      if(!a||!b||(!onscreen(a,40)&&!onscreen(b,40)))continue;
+      const wpx=Math.max(1.2,Math.min(26,b.k*m.width*.9));
+      ctx.globalAlpha=alpha*.55;ctx.strokeStyle='#c79a69';ctx.lineWidth=wpx*1.7;
+      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+      ctx.globalAlpha=alpha;ctx.strokeStyle='#583923';ctx.lineWidth=wpx;
+      ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+  }
   function drawFood(food) {
     const low=quality==='low';
     for(const f of food||[]){
@@ -133,6 +172,11 @@ export function createCompat(canvas) {
       if(!onscreen(p,4)||p.y<horizon+2)continue;
       const rich=f.kind==='crystal',remains=f.kind==='remains';
       const r=clamp(p.k*(rich?.19:.11),1.1,7);
+      // Glow halo under every orb so strings read on shadow faces too.
+      const halo=signaturePlan('compat').glow;
+      ctx.globalAlpha=halo.opacity*.55;
+      oval(p.x,p.y+r*.35,r*halo.scale*.62,r*halo.scale*.30,'#f5a83e');
+      ctx.globalAlpha=1;
       if(rich){
         ctx.fillStyle='#ffdc8d';
         ctx.beginPath();ctx.moveTo(p.x,p.y-r*1.45);ctx.lineTo(p.x+r,p.y);
@@ -237,6 +281,17 @@ export function createCompat(canvas) {
       if(near&&(danger||edible)&&headGround&&(w.diveDepth||0)<w.size*.9){
         ring(headGround,Math.max(5,w.size*headGround.k*1.45),danger?'#f39871':'#fff0ad',.86);
       }
+      // Nameplate (task 15): compat 2D gets the same rival read as 3D.
+      const plate=!own&&headGround?nameplatePlan({quality,distance:Math.sqrt(distSq),camFacing:1,danger,edible,diveDepth:w.diveDepth||0,size:w.size||1}):null;
+      if(plate?.visible){
+        const label=wormName(w.id)+' · '+Math.round((w.length||13)*5)+'m';
+        ctx.font='bold 10px Arial';ctx.textAlign='center';
+        const tw=ctx.measureText(label).width+10;
+        ctx.fillStyle=plate.tone==='danger'?'rgba(66,24,12,.82)':'rgba(34,22,15,.72)';
+        ctx.fillRect(headGround.x-tw/2,headGround.y-30,tw,14);
+        ctx.fillStyle=plate.tone==='danger'?'#ffb59a':'#fff0d4';
+        ctx.fillText(label,headGround.x,headGround.y-19);
+      }
       // A low-cost shadow path follows the entire projected body.
       if(!low||own||distSq<22**2){
       ctx.strokeStyle=own?'rgba(67,42,24,.46)':'rgba(65,40,27,.28)';
@@ -288,9 +343,16 @@ export function createCompat(canvas) {
         if(['jump','eat','dive-enter','dive-surface'].includes(e.type))emit(e.x,e.z,e.type,e.type==='jump'?15:7);
       }
     }
-    const p=state.player;
-    if(p.boosting&&particles.length<60&&Math.floor(time*16)!==Math.floor((time-dt)*16)){
-      emit(p.x-Math.cos(p.angle)*p.size,p.z-Math.sin(p.angle)*p.size,'boost',3);
+    if(Math.floor(time*16)!==Math.floor((time-dt)*16)){
+      for(const w of state.worms||[]){
+        const dist=Math.hypot(w.x-px,w.z-pz);
+        if(w.alive===false||!dustEmitterAllowed('compat',w,{isPlayer:w.id===state.player.id,distance:dist}))continue;
+        if((w.jumpHeight||0)>=.25||(w.diveDepth||0)>=(w.size||1)*.9)continue;
+        const plan=dustPlan(w,'ultra'),a=w.angle||0,r=w.size||1;
+        const ex=w.x-Math.cos(a)*r*plan.rearOffset+Math.cos(a+plan.outerSide*Math.PI/2)*r*.8;
+        const ez=w.z-Math.sin(a)*r*plan.rearOffset+Math.sin(a+plan.outerSide*Math.PI/2)*r*.8;
+        emit(ex,ez,w.boosting?'boost':'turn',Math.max(2,plan.puffs*2));
+      }
     }
     for(let i=particles.length-1;i>=0;i--){
       const d=particles[i];d.age+=dt;
@@ -318,11 +380,12 @@ export function createCompat(canvas) {
     scale=Math.max(4,Math.min(W/45,H/46))*zoom;
     focal=Math.max(19,(anchor-horizon)/(scale*.68));
     drawTerrain(state.worldSize||192);
+    updateGrooves(state);
     drawFood(state.food);
     drawWorms(state);
     dust(state,dt);
   }
-  function reset(){ready=false;heading=0;time=0;zoom=1;particles=[];lastEvents=null;}
+  function reset(){ready=false;heading=0;time=0;zoom=1;particles=[];lastEvents=null;grooveMarks.length=0;grooveLast.clear();}
   function dispose(){reset();ctx.clearRect(0,0,canvas.width,canvas.height);}
   resize();
   return {render,resize,reset,dispose,setQuality,cameraHeading:()=>heading};
